@@ -4,16 +4,21 @@
 
 Aplicativo desktop leve em Python para gerenciar distribuições WSL no Windows.
 
+**Versão estável:** [v0.3.0 para Windows x64](https://github.com/thaus03/wslView/releases/tag/v0.3.0) ·
+[Changelog](CHANGELOG.md) · [Wiki](https://github.com/thaus03/wslView/wiki)
+
 ## Usar o pacote Windows
 
-1. Baixe `wslView-windows-x64.zip` e `wslView-windows-x64.zip.sha256` da mesma
-   [Release](https://github.com/thaus03/wslView/releases).
+1. Baixe o [ZIP](https://github.com/thaus03/wslView/releases/download/v0.3.0/wslView-windows-x64.zip)
+   e o [arquivo SHA-256](https://github.com/thaus03/wslView/releases/download/v0.3.0/wslView-windows-x64.zip.sha256)
+   da versão v0.3.0.
 2. Antes de extrair, no PowerShell, dentro da pasta onde salvou os dois arquivos, confira o SHA-256:
 
    ```powershell
    $expected = ((Get-Content .\wslView-windows-x64.zip.sha256 -Raw).Trim() -split '\s+')[0]
    $actual = (Get-FileHash .\wslView-windows-x64.zip -Algorithm SHA256).Hash
    if ($actual -ne $expected) { throw 'SHA-256 não confere; descarte o ZIP.' }
+   'SHA-256 confere.'
    ```
 
 3. Extraia o ZIP inteiro e abra `wslView\wslView.exe`. Não mova apenas o
@@ -38,17 +43,27 @@ pip install -r requirements.txt
 python main.py
 ```
 
-## Funcionalidades
+## Funcionalidades e menus
 
-- Listar todas as distros WSL instaladas com status (Running/Stopped)
-- Iniciar uma distro selecionada (o comando `true` termina imediatamente;
-  o wslView não mantém nenhum processo rodando para impedir que a distro pare)
-- Parar uma distro selecionada
-- Encerrar todas as distros de uma vez com **Encerrar todas…**
-- Exibir o tamanho lógico do arquivo VHDX no Windows (WSL2), em unidades binárias
-  (KiB, MiB, GiB, TiB). Não representa o uso dentro do Linux nem o espaço
-  fisicamente ocupado no disco do Windows. Veja **Ajuda → Tamanho do VHDX**.
-- Atualização de status pelo botão **Atualizar** (sem polling automático)
+O wslView lista as distros instaladas, o estado, a versão do WSL (1 ou 2),
+o S.O. e o tamanho lógico do VHDX. Use **Tab** para navegar entre os controles
+e as setas para selecionar uma distro na tabela.
+
+- **Distribuição → Atualizar:** consulta a lista sem travar a interface. Não há
+  atualização periódica; se a consulta falhar, a última lista permanece visível
+  com aviso de dados desatualizados.
+- **Distribuição → Iniciar:** disponível para uma distro parada. O comando
+  `true` termina imediatamente; o aplicativo não mantém processos para
+  impedir que a distro pare.
+- **Distribuição → Parar:** disponível para uma distro em execução; pede
+  confirmação antes de encerrar seus processos.
+- **Distribuição → Encerrar todas…:** pede confirmação antes de encerrar
+  todas as distros em execução.
+- **Ajuda → Tamanho do VHDX:** explica o tamanho lógico do arquivo no Windows
+  (WSL2), em KiB, MiB, GiB e TiB. Ele não mede o uso dentro do Linux nem o
+  espaço fisicamente ocupado no disco do Windows.
+- **Ajuda → Sobre o wslView:** mostra a versão do aplicativo e as versões
+  de Python, Tk e CustomTkinter em uso.
 
 O nome na coluna **S.O.** vem de `/etc/os-release` e só é consultado para
 distribuições em execução na listagem mais recente. Um nome encontrado é reutilizado enquanto a distribuição
@@ -68,6 +83,9 @@ consulte o Windows Update.
 Após uma falha, **Ajuda → Copiar diagnóstico** copia os detalhes do último erro
 para a área de transferência. Os detalhes podem incluir caminhos ou nomes;
 revise o texto antes de compartilhar. O aplicativo não grava nem envia o diagnóstico.
+
+Veja a [Wiki](https://github.com/thaus03/wslView/wiki) para instruções de uso,
+diagnóstico e compilação.
 
 ## Gerando o executável (.exe)
 
