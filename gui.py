@@ -95,6 +95,7 @@ class WslViewApp(ctk.CTk):
 
         self._has_snapshot = False
         self._distros: dict[str, Distro] = {}
+        self._os_names: dict[tuple[str, str], str] = {}
         self._results: ResultQueue | None = None
         self._poll_id: str | None = None
         self._closed = Event()
@@ -294,37 +295,44 @@ class WslViewApp(ctk.CTk):
                 prefix = "Dados desatualizados. " if self._has_snapshot else ""
                 self.status_var.set(f"{prefix}{result.message}")
 
-    @staticmethod
-    def _load_distros(results: ResultQueue, closed: Event) -> None:
+    def _load_distros(self, results: ResultQueue, closed: Event) -> None:
         if closed.is_set():
             return
         try:
             distros = list_distros()
         except WslNotFoundError:
+            self._os_names.clear()
             results.put(OperationError("wsl.exe não encontrado. O WSL está instalado?"))
             return
         except WslError as exc:
+            self._os_names.clear()
             results.put(OperationError(str(exc)))
             return
 
         results.put(distros)
         if closed.is_set():
             return
+        running = {(distro.name, distro.version) for distro in distros if distro.state == "Running"}
+        self._os_names = {key: value for key, value in self._os_names.items() if key in running}
         paths = get_vhdx_paths({distro.name for distro in distros if distro.version == "2"})
         for distro in distros:
             if closed.is_set():
                 return
-            results.put(WslViewApp._load_details(distro, paths))
+            results.put(self._load_details(distro, paths))
 
-    @staticmethod
-    def _load_details(distro: Distro, paths: dict[str, Path]) -> DistroDetails:
+    def _load_details(self, distro: Distro, paths: dict[str, Path]) -> DistroDetails:
         os_name = None
         vhdx_size = None
         if distro.state == "Running":
-            try:
-                os_name = get_os_pretty_name(distro.name)
-            except (WslError, OSError):
-                pass
+            key = (distro.name, distro.version)
+            os_name = self._os_names.get(key)
+            if os_name is None:
+                try:
+                    os_name = get_os_pretty_name(distro.name)
+                except (WslError, OSError):
+                    pass
+                if os_name:
+                    self._os_names[key] = os_name
         if distro.version == "2":
             try:
                 vhdx_size = get_vhdx_size_bytes(distro.name, paths)
@@ -386,7 +394,7 @@ class WslViewApp(ctk.CTk):
         name = self._action_target("Stopped")
         if name is None:
             return
-        self._submit(partial(self._run_action, partial(start_distro, name)))
+        self._submit(partial(self._run_action, partial(start_distro, name), name))
 
     def _on_stop(self) -> None:
         name = self._action_target("Running")
@@ -400,7 +408,7 @@ class WslViewApp(ctk.CTk):
             parent=self,
         ):
             return
-        self._submit(partial(self._run_action, partial(stop_distro, name)))
+        self._submit(partial(self._run_action, partial(stop_distro, name), name))
 
     def _on_shutdown_all(self) -> None:
         if self._closed.is_set() or self._results is not None:
@@ -411,13 +419,18 @@ class WslViewApp(ctk.CTk):
             icon="warning",
         ):
             return
-        self._submit(partial(self._run_action, shutdown_all))
+        self._submit(partial(self._run_action, shutdown_all, None))
 
-    @staticmethod
-    def _run_action(action: Callable[[], None], results: ResultQueue, closed: Event) -> None:
+    def _run_action(
+        self, action: Callable[[], None], name: str | None, results: ResultQueue, closed: Event,
+    ) -> None:
         try:
             action()
         except WslError as exc:
             results.put(OperationError(str(exc), show_dialog=True))
             return
-        WslViewApp._load_distros(results, closed)
+        if name is None:
+            self._os_names.clear()
+        else:
+            self._os_names = {key: value for key, value in self._os_names.items() if key[0] != name}
+        self._load_distros(results, closed)

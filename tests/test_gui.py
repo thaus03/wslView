@@ -272,8 +272,25 @@ class GuiWorkerTests(unittest.TestCase):
             self.assertNotIn("Antiga", self.app._table.rows)
             release_listing.set()
             self.pump_until(lambda: self.app._results is None)
-            self.assertEqual(runner.call_count, 4)
+            self.assertEqual(runner.call_count, 3)
             self.assertEqual(self.app.callbacks, {})
+
+    def test_refresh_reutiliza_so_ate_mudanca_de_estado(self):
+        listing = [
+            _listing("* Ubuntu Running 1"),
+            _listing("* Ubuntu Running 1"),
+            _listing("* Ubuntu Stopped 1"),
+            _listing("* Ubuntu Running 1"),
+        ]
+        with (
+            patch("wsl_manager.subprocess.run", side_effect=listing),
+            patch.object(self.gui, "get_os_pretty_name", side_effect=["Ubuntu antigo", "Ubuntu novo"]) as get_os,
+        ):
+            for pretty_name, calls in (("Ubuntu antigo", 1), ("Ubuntu antigo", 1), ("—", 1), ("Ubuntu novo", 2)):
+                self.app.refresh()
+                self.pump_until(lambda: self.app._results is None)
+                self.assertEqual(self.app._table.rows["Ubuntu"]["os"], pretty_name)
+                self.assertEqual(get_os.call_args_list, [call("Ubuntu")] * calls)
 
     def test_ignora_resultado_do_worker_depois_de_fechar(self):
         started = Event()
