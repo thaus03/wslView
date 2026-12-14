@@ -36,6 +36,7 @@ REFRESH_LABEL = "Atualizar"
 START_LABEL = "Iniciar"
 STOP_LABEL = "Parar"
 SHUTDOWN_LABEL = "Encerrar todas..."
+VHDX_HELP_LABEL = "Tamanho do VHDX"
 DISTRO_STATE_LABELS = {
     "Running": "Em execução",
     "Stopped": "Parada",
@@ -76,7 +77,7 @@ COLUMN_SPECS: tuple[ColumnSpec, ...] = (
     ColumnSpec("state", "Status", 125),
     ColumnSpec("version", "WSL", 50),
     ColumnSpec("os", "S.O.", 190, stretch=True),
-    ColumnSpec("vhdx", "VHDX", 90),
+    ColumnSpec("vhdx", "VHDX no Windows", 148),
 )
 
 ctk.set_appearance_mode("System")
@@ -125,8 +126,20 @@ class WslViewApp(ctk.CTk):
         distro_menu.add_command(label=SHUTDOWN_LABEL, command=self._on_shutdown_all)
         menubar.add_cascade(label="Distribuição", menu=distro_menu)
 
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label=VHDX_HELP_LABEL, command=self._show_vhdx_help)
+        menubar.add_cascade(label="Ajuda", menu=help_menu)
+
         self.config(menu=menubar)
         self._distro_menu = distro_menu
+
+    def _show_vhdx_help(self) -> None:
+        messagebox.showinfo(
+            VHDX_HELP_LABEL,
+            "A coluna VHDX no Windows mostra o tamanho lógico do arquivo de disco da distribuição WSL2. "
+            "Não mostra o espaço usado dentro do Linux nem o espaço fisicamente ocupado no disco do Windows.",
+            parent=self,
+        )
 
     def _build_widgets(self) -> None:
         self._style = ttk.Style(self)

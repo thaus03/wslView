@@ -219,12 +219,12 @@ def get_vhdx_size_bytes(name: str, paths: Mapping[str, Path] | None = None) -> i
 
 
 def format_size(size_bytes: int) -> str:
-    """Formata um tamanho em bytes como string legível (B/KB/MB/GB/TB)."""
+    """Formata um tamanho em bytes como string legível (B/KiB/MiB/GiB/TiB)."""
     if size_bytes < 1024:
         return f"{size_bytes} B"
     size = float(size_bytes)
-    for unit in ("KB", "MB", "GB", "TB"):
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
         size /= 1024
-        if round(size, 1) < 1024 or unit == "TB":
+        if round(size, 1) < 1024 or unit == "TiB":
             return f"{size:.1f} {unit}"
-    return f"{size:.1f} TB"
+    return f"{size:.1f} TiB"

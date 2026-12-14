@@ -14,6 +14,7 @@ from wsl_manager import (
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
+    format_size,
     get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
@@ -150,6 +151,23 @@ class WslActionTests(unittest.TestCase):
             self.assertRaisesRegex(WslCommandError, "erro"),
         ):
             shutdown_all()
+
+
+class FormatSizeTests(unittest.TestCase):
+    def test_limites_das_unidades_binarias(self) -> None:
+        for size, expected in (
+            (1023, "1023 B"),
+            (1024, "1.0 KiB"),
+            (1536, "1.5 KiB"),
+            (1023 * 1024, "1023.0 KiB"),
+            (1024 ** 2, "1.0 MiB"),
+            (1023 * 1024 ** 2, "1023.0 MiB"),
+            (1024 ** 3, "1.0 GiB"),
+            (1023 * 1024 ** 3, "1023.0 GiB"),
+            (1024 ** 4, "1.0 TiB"),
+        ):
+            with self.subTest(size=size):
+                self.assertEqual(format_size(size), expected)
 
 
 class VhdxSizeTests(unittest.TestCase):

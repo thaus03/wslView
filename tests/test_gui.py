@@ -181,8 +181,19 @@ class GuiWorkerTests(unittest.TestCase):
 
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
-        menubar.add_cascade.assert_called_once_with(label="Distribuição", menu=self.app._distro_menu)
+        help_menu = menubar.add_cascade.call_args.kwargs["menu"]
+        self.assertEqual(menubar.add_cascade.call_args_list, [
+            call(label="Distribuição", menu=self.app._distro_menu),
+            call(label="Ajuda", menu=help_menu),
+        ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
+        help_menu.add_command.assert_called_once_with(
+            label="Tamanho do VHDX", command=self.app._show_vhdx_help,
+        )
+        help_menu.add_command.call_args.kwargs["command"]()
+        message = self.gui.messagebox.showinfo.call_args.args[1]
+        self.assertIn("tamanho lógico do arquivo", message)
+        self.assertIn("Não mostra o espaço usado dentro do Linux", message)
 
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [
@@ -399,7 +410,7 @@ class GuiWorkerTests(unittest.TestCase):
         rows = self.app._table.rows
         self.assertEqual(list(rows), ["Ubuntu", "Debian", "Alpine"])
         self.assertEqual(rows["Ubuntu"]["os"], "—")
-        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KB")
+        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KiB")
         self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
         self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)

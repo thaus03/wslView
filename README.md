@@ -27,7 +27,9 @@ python main.py
 - Iniciar uma distro selecionada
 - Parar uma distro selecionada
 - Encerrar todas as distros de uma vez ("Shutdown All")
-- Exibir o tamanho do arquivo VHDX de cada distro WSL2 (lido via registro do Windows)
+- Exibir o tamanho lógico do arquivo VHDX no Windows (WSL2), em unidades binárias
+  (KiB, MiB, GiB, TiB). Não representa o uso dentro do Linux nem o espaço
+  fisicamente ocupado no disco do Windows. Veja **Ajuda → Tamanho do VHDX**.
 - Atualização de status via botão "Refresh" (sem polling automático)
 
 O nome do S.O. só é consultado para distribuições em execução na listagem
