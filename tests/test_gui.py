@@ -350,6 +350,21 @@ class GuiWorkerTests(unittest.TestCase):
                 self.gui.messagebox.showerror.assert_not_called()
                 self.assertIn("Debian", self.app._table.rows)
 
+    def test_cancelar_confirmacao_de_parar_nao_executa_acao(self):
+        self.app._render_distros([self.gui.Distro("Ubuntu", "Running", "1", True)])
+        self.app._table.selection_set("Ubuntu")
+        self.gui.messagebox.askyesno.return_value = False
+
+        with patch.object(self.gui, "stop_distro") as stop:
+            self.app._on_stop()
+            stop.assert_not_called()
+
+        self.assertIsNone(self.app._results)
+        self.gui.messagebox.askyesno.assert_called_once()
+        message = self.gui.messagebox.askyesno.call_args.args[1]
+        self.assertIn("Parar a distribuição Ubuntu", message)
+        self.assertIn("encerra todos os processos", message)
+
     def test_menu_e_botoes_respeitam_o_estado_da_distribuicao(self):
         distros = [
             self.gui.Distro("Ubuntu", "Stopped", "1", True),

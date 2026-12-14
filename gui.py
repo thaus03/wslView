@@ -387,6 +387,14 @@ class WslViewApp(ctk.CTk):
         name = self._action_target("Running")
         if name is None:
             return
+        if not messagebox.askyesno(
+            WINDOW_TITLE,
+            f"Parar a distribuição {name} encerra todos os processos em execução nela. Continuar?",
+            icon="warning",
+            default="no",
+            parent=self,
+        ):
+            return
         self._submit(partial(self._run_action, partial(stop_distro, name)))
 
     def _on_shutdown_all(self) -> None:
