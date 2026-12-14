@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import sys
 import tkinter as tk
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
 from tkinter import messagebox
 
 import customtkinter as ctk
@@ -34,6 +38,22 @@ WINDOW_TITLE = "wslView"
 WINDOW_SIZE = "760x360"
 SCROLLBAR_RESERVE_FALLBACK = 16
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "icon.ico"
+
+
+@dataclass(frozen=True)
+class DistroDetails:
+    name: str
+    os_name: str | None
+    vhdx_size: int | None
+
+
+@dataclass(frozen=True)
+class OperationError:
+    message: str
+    show_dialog: bool = False
+
+
+ResultQueue = Queue[list[Distro] | DistroDetails | OperationError | None]
 
 
 @dataclass(frozen=True)
@@ -72,11 +92,23 @@ class WslViewApp(ctk.CTk):
 
         self._selected_name: str | None = None
         self._row_frames: dict[str, ctk.CTkFrame] = {}
+        self._detail_labels: dict[str, tuple[ctk.CTkLabel, ctk.CTkLabel]] = {}
         self._menus: dict[str, tk.Menu] = {}
+        self._results: ResultQueue | None = None
+        self._poll_id: str | None = None
+        self._closed = Event()
 
         self._build_menubar()
         self._build_widgets()
-        self.refresh()
+        self._initial_refresh_id: str | None = self.after_idle(self.refresh)
+
+    def destroy(self) -> None:
+        self._closed.set()
+        self._results = None
+        for callback_id in (self._initial_refresh_id, self._poll_id):
+            if callback_id is not None:
+                self.after_cancel(callback_id)
+        super().destroy()
 
     def _build_menubar(self) -> None:
         """Menu nativo do Windows (tkinter.Menu — o CustomTkinter não tem
@@ -207,20 +239,92 @@ class WslViewApp(ctk.CTk):
         self.header.grid_columnconfigure(len(COLUMN_SPECS), minsize=width)
 
     def refresh(self) -> None:
+        if self._initial_refresh_id is not None:
+            self.after_cancel(self._initial_refresh_id)
+            self._initial_refresh_id = None
+        self._submit(self._load_distros)
+
+    def _submit(self, work: Callable[[ResultQueue, Event], None]) -> None:
+        if self._closed.is_set() or self._results is not None:
+            return
+        results: ResultQueue = Queue()
+        self._results = results
+        closed = self._closed
+
+        def run() -> None:
+            try:
+                work(results, closed)
+            finally:
+                results.put(None)
+
+        Thread(target=run, daemon=True).start()
+        self._poll_id = self.after(25, self._poll_results, results)
+
+    def _poll_results(self, results: ResultQueue) -> None:
+        while self._results is results:
+            self._poll_id = None
+            try:
+                result = results.get_nowait()
+            except Empty:
+                self._poll_id = self.after(25, self._poll_results, results)
+                return
+            if result is None:
+                self._results = None
+                return
+            if isinstance(result, list):
+                self._render_distros(result)
+            elif isinstance(result, DistroDetails):
+                self._set_details(result)
+            elif result.show_dialog:
+                messagebox.showerror(WINDOW_TITLE, result.message)
+            else:
+                self._clear_rows()
+                self.status_var.set(result.message)
+
+    def _clear_rows(self) -> None:
         for frame in self._row_frames.values():
             frame.destroy()
         self._row_frames.clear()
+        self._detail_labels.clear()
         self._selected_name = None
 
+    @staticmethod
+    def _load_distros(results: ResultQueue, closed: Event) -> None:
+        if closed.is_set():
+            return
         try:
             distros = list_distros()
         except WslNotFoundError:
-            self.status_var.set("wsl.exe não encontrado. O WSL está instalado?")
+            results.put(OperationError("wsl.exe não encontrado. O WSL está instalado?"))
             return
         except WslError as exc:
-            self.status_var.set(str(exc))
+            results.put(OperationError(str(exc)))
             return
 
+        results.put(distros)
+        for distro in distros:
+            if closed.is_set():
+                return
+            results.put(WslViewApp._load_details(distro))
+
+    @staticmethod
+    def _load_details(distro: Distro) -> DistroDetails:
+        os_name = None
+        vhdx_size = None
+        if distro.state == "Running":
+            try:
+                os_name = get_os_pretty_name(distro.name)
+            except (WslError, OSError):
+                pass
+        if distro.version == "2":
+            try:
+                vhdx_size = get_vhdx_size_bytes(distro.name)
+            except (WslError, OSError):
+                pass
+        return DistroDetails(distro.name, os_name, vhdx_size)
+
+    def _render_distros(self, distros: list[Distro]) -> None:
+        self._clear_rows()
         if not distros:
             self.status_var.set("Nenhuma distro WSL instalada.")
             return
@@ -231,23 +335,29 @@ class WslViewApp(ctk.CTk):
         self.status_var.set(f"{len(distros)} distro(s) encontrada(s).")
 
     def _add_row(self, distro: Distro) -> None:
-        os_name = get_os_pretty_name(distro.name) if distro.state == "Running" else None
-        vhdx_bytes = get_vhdx_size_bytes(distro.name) if distro.version == "2" else None
-        vhdx_size = format_size(vhdx_bytes) if vhdx_bytes is not None else "—"
         label = f"{distro.name} *" if distro.is_default else distro.name
-        values = (label, distro.state, distro.version, os_name or "—", vhdx_size)
+        values = (label, distro.state, distro.version, "—", "—")
 
         row = ctk.CTkFrame(self.list_frame, fg_color="transparent")
         row.pack(fill="x", pady=SPACING["xs"])
         _configure_columns(row)
         row.bind("<Button-1>", lambda _e, n=distro.name: self._select(n))
 
+        labels = []
         for index, text in enumerate(values):
             widget = ctk.CTkLabel(row, text=text, anchor="w")
             widget.grid(row=0, column=index, sticky="ew", padx=SPACING["xs"])
             widget.bind("<Button-1>", lambda _e, n=distro.name: self._select(n))
+            labels.append(widget)
 
         self._row_frames[distro.name] = row
+        self._detail_labels[distro.name] = labels[3], labels[4]
+
+    def _set_details(self, details: DistroDetails) -> None:
+        os_label, vhdx_label = self._detail_labels[details.name]
+        os_label.configure(text=details.os_name or "—")
+        size = format_size(details.vhdx_size) if details.vhdx_size is not None else "—"
+        vhdx_label.configure(text=size)
 
     def _select(self, name: str) -> None:
         if self._selected_name is not None and self._selected_name in self._row_frames:
@@ -262,37 +372,37 @@ class WslViewApp(ctk.CTk):
         return self._selected_name
 
     def _on_start(self) -> None:
+        if self._closed.is_set() or self._results is not None:
+            return
         name = self._selected_distro()
         if name is None:
             return
-        try:
-            start_distro(name)
-        except WslError as exc:
-            messagebox.showerror(WINDOW_TITLE, str(exc))
-            return
-        self.refresh()
+        self._submit(partial(self._run_action, partial(start_distro, name)))
 
     def _on_stop(self) -> None:
+        if self._closed.is_set() or self._results is not None:
+            return
         name = self._selected_distro()
         if name is None:
             return
-        try:
-            stop_distro(name)
-        except WslError as exc:
-            messagebox.showerror(WINDOW_TITLE, str(exc))
-            return
-        self.refresh()
+        self._submit(partial(self._run_action, partial(stop_distro, name)))
 
     def _on_shutdown_all(self) -> None:
+        if self._closed.is_set() or self._results is not None:
+            return
         if not messagebox.askyesno(
             WINDOW_TITLE,
             "Isso vai encerrar TODAS as distros WSL em execução. Continuar?",
             icon="warning",
         ):
             return
+        self._submit(partial(self._run_action, shutdown_all))
+
+    @staticmethod
+    def _run_action(action: Callable[[], None], results: ResultQueue, closed: Event) -> None:
         try:
-            shutdown_all()
+            action()
         except WslError as exc:
-            messagebox.showerror(WINDOW_TITLE, str(exc))
+            results.put(OperationError(str(exc), show_dialog=True))
             return
-        self.refresh()
+        WslViewApp._load_distros(results, closed)

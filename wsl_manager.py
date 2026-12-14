@@ -44,6 +44,7 @@ def _run_wsl(args: list[str], timeout: float | None = 15) -> subprocess.Complete
         return subprocess.run(
             [WSL_EXE, *args],
             capture_output=True,
+            check=False,
             creationflags=CREATE_NO_WINDOW,
             timeout=timeout,
         )
@@ -109,19 +110,37 @@ def list_distros() -> list[Distro]:
     return _parse_distro_list(_decode_console_table(result.stdout))
 
 
+def _decode_action_diagnostic(raw: bytes) -> str:
+    if b"\0" in raw or raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return _decode_console_table(raw).strip()
+    return _decode_linux_output(raw).strip()
+
+
+def _run_action(args: list[str], operation: str) -> None:
+    result = _run_wsl(args)
+    if result.returncode == 0:
+        return
+    stderr = _decode_action_diagnostic(result.stderr)
+    detail = stderr or _decode_action_diagnostic(result.stdout)
+    message = f"Falha ao {operation} (código {result.returncode})."
+    if detail:
+        message = f"{message}\n{detail}"
+    raise WslCommandError(message, result.returncode, stderr)
+
+
 def start_distro(name: str) -> None:
     """Inicia (ou 'acorda') a distro informada."""
-    _run_wsl(["-d", name, "-e", "true"])
+    _run_action(["-d", name, "-e", "true"], f"iniciar {name}")
 
 
 def stop_distro(name: str) -> None:
     """Termina a distro informada."""
-    _run_wsl(["--terminate", name])
+    _run_action(["--terminate", name], f"parar {name}")
 
 
 def shutdown_all() -> None:
     """Encerra todas as distros WSL em execução."""
-    _run_wsl(["--shutdown"])
+    _run_action(["--shutdown"], "encerrar todas as distros")
 
 
 def get_os_pretty_name(name: str) -> str | None:
