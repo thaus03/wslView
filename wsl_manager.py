@@ -40,19 +40,21 @@ class WslError(RuntimeError):
     category = "Falha do WSL"
 
 
-class WslNotFoundError(WslError):
+class _WslSystemError(WslError):
+    def __init__(self, message: str, cause: OSError | None = None) -> None:
+        super().__init__(message)
+        self.code = getattr(cause, "winerror", None) or (cause.errno if cause else None)
+        self.detail = str(cause) if cause else ""
+
+
+class WslNotFoundError(_WslSystemError):
     """Levantado quando wsl.exe não está disponível no sistema."""
 
     category = "Executável ausente"
 
 
-class WslAccessError(WslError):
+class WslAccessError(_WslSystemError):
     category = "Falha de acesso"
-
-    def __init__(self, message: str, cause: OSError | None = None) -> None:
-        super().__init__(message)
-        self.code = getattr(cause, "winerror", None) or (cause.errno if cause else None)
-        self.detail = str(cause) if cause else ""
 
 
 class WslCommandError(WslError):
@@ -71,6 +73,10 @@ class WslTimeoutError(WslError):
     """Levantado quando wsl.exe não responde dentro do tempo limite."""
 
     category = "Tempo limite"
+
+    def __init__(self, message: str, cause: subprocess.TimeoutExpired | None = None) -> None:
+        super().__init__(message)
+        self.detail = f"Comando: {cause.cmd!r}\nLimite: {cause.timeout} s" if cause else ""
 
 
 def _system_windows_directory() -> Path:
@@ -109,9 +115,9 @@ def _run_wsl(args: list[str], timeout: float | None = 15) -> subprocess.Complete
             timeout=timeout,
         )
     except FileNotFoundError as exc:
-        raise WslNotFoundError("wsl.exe não encontrado. Verifique se o WSL está instalado no Windows.") from exc
+        raise WslNotFoundError("wsl.exe não encontrado. Verifique se o WSL está instalado no Windows.", exc) from exc
     except subprocess.TimeoutExpired as exc:
-        raise WslTimeoutError("O WSL não respondeu a tempo. Tente novamente.") from exc
+        raise WslTimeoutError("O WSL não respondeu a tempo. Tente novamente.", exc) from exc
     except OSError as exc:
         if args == ["--update"] and (
             isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 740)

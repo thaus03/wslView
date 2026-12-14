@@ -565,6 +565,26 @@ class GuiWorkerTests(unittest.TestCase):
         for part in ("Operação: Consultar registro", "Categoria: Falha de acesso", "Código: 13", "/privado"):
             self.assertIn(part, diagnostic)
 
+    def test_diagnostico_inclui_codigo_sistema_ou_comando_e_limite(self):
+        missing = FileNotFoundError(2, "não encontrado", "/privado/wsl.exe")
+        missing.winerror = 3
+        timeout = TimeoutExpired(["/privado/wsl.exe", "--list", "--verbose"], 15)
+        for cause, expected in (
+            (missing, ("Executável ausente", "Código: 3", "/privado/wsl.exe")),
+            (timeout, ("Tempo limite", "--list", "--verbose", "Limite: 15 s")),
+        ):
+            with self.subTest(cause=cause), patch("wsl_manager.subprocess.run", side_effect=cause):
+                self.app.clipboard_append.reset_mock()
+                self.app.refresh()
+                self.pump_until(lambda: self.app._results is None)
+                self.assertNotIn("/privado", self.app.status_var.set.call_args.args[0])
+                self.app.clipboard_append.assert_not_called()
+                self.app._help_menu.add_command.call_args_list[2].kwargs["command"]()
+                diagnostic = self.app.clipboard_append.call_args.args[0]
+                self.assertIn("Operação: Listar distribuições", diagnostic)
+                for part in expected:
+                    self.assertIn(part, diagnostic)
+
     def test_refresh_enumera_registro_uma_vez_e_ignora_disco_wsl1(self):
         winreg = MagicMock()
         root = object()
