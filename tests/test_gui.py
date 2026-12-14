@@ -20,6 +20,7 @@ class FakeRoot:
         self.minsize = Mock()
         self.iconbitmap = Mock()
         self.config = Mock()
+        self.tk = Mock()
 
     def after(self, _delay, callback, *args):
         callback_id = object()
@@ -98,6 +99,7 @@ def _load_gui():
     tk.font = ModuleType("tkinter.font")
     tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
+    ctk.__version__ = "5.2.2"
     ctk.CTk = FakeRoot
     ctk.CTkFrame = lambda *args, **kwargs: Mock()
     ctk.CTkLabel = lambda *args, **kwargs: Mock()
@@ -131,8 +133,10 @@ class GuiWorkerTests(unittest.TestCase):
         def build_widgets(app):
             app.status_var = Mock()
             app._table = FakeTable()
+            app._refresh_button = Mock()
             app._start_button = Mock()
             app._stop_button = Mock()
+            app._shutdown_button = Mock()
 
         with (
             patch.object(self.gui.WslViewApp, "_build_widgets", build_widgets),
@@ -181,19 +185,131 @@ class GuiWorkerTests(unittest.TestCase):
 
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
-        help_menu = menubar.add_cascade.call_args.kwargs["menu"]
+        help_menu = self.app._help_menu
         self.assertEqual(menubar.add_cascade.call_args_list, [
             call(label="Distribuição", menu=self.app._distro_menu),
             call(label="Ajuda", menu=help_menu),
         ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
-        help_menu.add_command.assert_called_once_with(
-            label="Tamanho do VHDX", command=self.app._show_vhdx_help,
-        )
-        help_menu.add_command.call_args.kwargs["command"]()
+        self.assertEqual(help_menu.method_calls[:4], [
+            call.add_command(label="Tamanho do VHDX", command=self.app._show_vhdx_help),
+            call.add_command(label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update),
+            call.add_separator(),
+            call.add_command(label="Sobre o wslView", command=self.app._show_about),
+        ])
+        help_menu.add_command.call_args_list[0].kwargs["command"]()
         message = self.gui.messagebox.showinfo.call_args.args[1]
         self.assertIn("tamanho lógico do arquivo", message)
         self.assertIn("Não mostra o espaço usado dentro do Linux", message)
+
+    def test_menu_sobre_exibe_versoes_e_repositorio(self):
+        self.app.tk.call.return_value = "8.6.12"
+        command = self.app._help_menu.add_command.call_args.kwargs["command"]
+        with patch.object(self.gui, "python_version", return_value="3.11.9"):
+            command()
+
+        self.app.tk.call.assert_called_once_with("set", "tk_patchLevel")
+        self.gui.messagebox.showinfo.assert_called_once_with(
+            "Sobre o wslView",
+            f"wslView — versão {self.gui.__version__}\n"
+            "Gerenciador de distribuições WSL no Windows.\n\n"
+            "Autor: thaus03\n"
+            "Repositório: https://github.com/thaus03/wslView\n\n"
+            "Python 3.11.9\nTk 8.6.12\nCustomTkinter 5.2.2",
+            parent=self.app,
+        )
+
+    def test_menu_ajuda_distingue_atualizado_erro_e_cancelamento_sem_instalar(self):
+        self.app._help_menu.add_command.assert_any_call(
+            label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update,
+        )
+        command = self.app._help_menu.add_command.call_args_list[1].kwargs["command"]
+        result = self.gui.WslUpdateCheck
+        self.gui.messagebox.askyesno.return_value = False
+        with (
+            patch.object(self.app, "_load_distros") as refresh,
+            patch.object(self.gui, "update_wsl") as update,
+            patch.object(self.gui, "check_wsl_update", side_effect=[
+                result("3.0.5.0", "3.0.5", False),
+                self.gui.WslError("Verifique a conexão"),
+                result("2.9.9.0", "3.0.5", True),
+            ]),
+        ):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            refresh.reset_mock()
+            for _ in range(3):
+                command()
+                self.pump_until(lambda: self.app._results is None)
+            update.assert_not_called()
+            refresh.assert_not_called()
+
+        self.gui.messagebox.showinfo.assert_called_once()
+        self.assertIn("O WSL está atualizado", self.gui.messagebox.showinfo.call_args.args[1])
+        self.gui.messagebox.showerror.assert_called_once_with("wslView", "Verifique a conexão")
+        self.gui.messagebox.askyesno.assert_called_once()
+        self.assertIn("Instalar agora?", self.gui.messagebox.askyesno.call_args.args[1])
+        self.assertEqual(self.gui.messagebox.askyesno.call_args.kwargs["default"], "no")
+
+    def test_confirmar_instalacao_executa_no_worker_bloqueia_acoes_e_atualiza_lista(self):
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        threads = []
+
+        def install():
+            threads.append(get_ident())
+            started.set()
+            release.wait(3)
+            return True
+
+        result = self.gui.WslUpdateCheck("2.9.9.0", "3.0.5", True)
+        with (
+            patch.object(self.gui, "check_wsl_update", return_value=result),
+            patch.object(self.gui, "update_wsl", side_effect=install) as update,
+            patch.object(self.gui, "list_distros", return_value=[
+                self.gui.Distro("Debian", "Stopped", "1", False),
+            ]) as list_distros,
+        ):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._table.selection_set("Debian")
+            self.app._on_check_wsl_update()
+            self.pump_until(started.is_set)
+            self.app._on_check_wsl_update()
+            self.app.refresh()
+            self.app._on_start()
+            self.app._on_shutdown_all()
+            list_distros.assert_called_once()
+            self.gui.messagebox.askyesno.assert_called_once()
+            for button in (
+                self.app._refresh_button, self.app._start_button, self.app._stop_button, self.app._shutdown_button,
+            ):
+                button.configure.assert_called_with(state="disabled")
+            self.app._help_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="disabled")
+            release.set()
+            self.pump_until(lambda: self.app._results is None)
+            update.assert_called_once()
+            self.assertEqual(list_distros.call_count, 2)
+
+        self.assertNotEqual(threads, [self.main_thread])
+        self.assertIn("Reinicie o Windows", self.gui.messagebox.showinfo.call_args.args[1])
+        self.assertEqual(self.app._table.rows["Debian"]["state"], "Parada")
+        self.app._help_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="normal")
+
+    def test_falha_na_instalacao_do_wsl_exibe_o_erro_e_atualiza_lista(self):
+        result = self.gui.WslUpdateCheck("2.9.9.0", "3.0.5", True)
+        with (
+            patch.object(self.gui, "check_wsl_update", return_value=result),
+            patch.object(self.gui, "update_wsl", side_effect=self.gui.WslError("Permissão necessária")),
+            patch.object(self.gui, "list_distros", return_value=[]) as list_distros,
+        ):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._on_check_wsl_update()
+            self.pump_until(lambda: self.app._results is None)
+            self.assertEqual(list_distros.call_count, 2)
+        self.gui.messagebox.showerror.assert_called_once_with("wslView", "Permissão necessária")
+        self.gui.messagebox.showinfo.assert_not_called()
 
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [

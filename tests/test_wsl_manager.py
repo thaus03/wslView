@@ -1,25 +1,31 @@
 """Testes de wsl_manager.py sem wsl.exe ou registro reais."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, call, patch
+from urllib.error import HTTPError, URLError
 
 from wsl_manager import (
+    WSL_LATEST_RELEASE_URL,
     Distro,
     WslCommandError,
+    WslError,
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
+    check_wsl_update,
     format_size,
     get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
     start_distro,
     stop_distro,
+    update_wsl,
 )
 
 
@@ -151,6 +157,95 @@ class WslActionTests(unittest.TestCase):
             self.assertRaisesRegex(WslCommandError, "erro"),
         ):
             shutdown_all()
+
+
+class WslUpdateTests(unittest.TestCase):
+    def test_compara_versoes_numericamente_sem_depender_do_idioma(self) -> None:
+        for text, encoding, tag, available in (
+            ("Versão do WSL: 2.9.9.0\r\nVersão do kernel: 99.5.1", "utf-16-le", "2.10.0", True),
+            ("WSL 版本： 2.10.0.0", "utf-8", "v2.10.0", False),
+            ("WSL version: 3.0.0", "utf-16", "2.10.0", False),
+        ):
+            with (
+                self.subTest(text=text),
+                patch("wsl_manager.subprocess.run", return_value=CompletedProcess([], 0, text.encode(encoding), b""))
+                as runner,
+                patch("wsl_manager.urlopen") as http,
+            ):
+                http.return_value.__enter__.return_value.read.return_value = json.dumps({
+                    "tag_name": tag, "draft": False, "prerelease": False,
+                }).encode()
+                result = check_wsl_update()
+                self.assertEqual(result.available, available)
+                self.assertEqual(result.latest, tag.removeprefix("v"))
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.args[0][1:], ["--version"])
+                self.assertEqual(http.call_args.args[0].full_url, WSL_LATEST_RELEASE_URL)
+                self.assertEqual(http.call_args.kwargs["timeout"], 8)
+
+    def test_wsl_antigo_nao_consulta_github_ou_confunde_versao_do_kernel(self) -> None:
+        for code, output in (
+            (1, b"Invalid command line option: --version"),
+            (0, b"Kernel version: 6.6.1"),
+        ):
+            with (
+                self.subTest(code=code),
+                patch("wsl_manager.subprocess.run", return_value=CompletedProcess([], code, output, b"")),
+                patch("wsl_manager.urlopen") as http,
+            ):
+                with self.assertRaisesRegex(WslError, "antigas integradas ao Windows"):
+                    check_wsl_update()
+                http.assert_not_called()
+
+    def test_distingue_rede_indisponivel_e_limite_do_github(self) -> None:
+        for error, message in (
+            (URLError("offline"), "Verifique a conexão"),
+            (HTTPError(WSL_LATEST_RELEASE_URL, 403, "limit", {"X-RateLimit-Remaining": "0"}, None), "limitou"),
+        ):
+            with (
+                self.subTest(message=message),
+                patch("wsl_manager._installed_wsl_version", return_value="2.9.9"),
+                patch("wsl_manager.urlopen", side_effect=error),
+                self.assertRaisesRegex(WslError, message),
+            ):
+                check_wsl_update()
+
+    def test_nao_oferece_pre_release_ou_resposta_invalida(self) -> None:
+        for response, message in (
+            (b'{"tag_name":"3.1.0","draft":false,"prerelease":true}', "versão estável"),
+            (b"<html>", "resposta inválida"),
+        ):
+            with (
+                self.subTest(response=response),
+                patch("wsl_manager._installed_wsl_version", return_value="2.9.9"),
+                patch("wsl_manager.urlopen") as http,
+                self.assertRaisesRegex(WslError, message),
+            ):
+                http.return_value.__enter__.return_value.read.return_value = response
+                check_wsl_update()
+
+    def test_instala_pelo_comando_oficial_e_reconhece_reinicio(self) -> None:
+        for code, reboot in ((0, False), (3010, True)):
+            with self.subTest(code=code), patch("wsl_manager.subprocess.run") as runner:
+                runner.return_value = CompletedProcess([], code, b"", b"")
+                self.assertEqual(update_wsl(), reboot)
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.args[0][1:], ["--update"])
+                self.assertIsNone(runner.call_args.kwargs["timeout"])
+
+    def test_instalacao_distingue_permissao_cancelamento_e_falha(self) -> None:
+        for code, output, message in (
+            (740, b"", "como administrador"),
+            (0xFFFFFFFF, b"Error code: Wsl/UpdatePackage/0x800702E4", "como administrador"),
+            (1223, b"", "foi cancelada"),
+            (1, b"Falha de download", "Falha de download"),
+        ):
+            with (
+                self.subTest(code=code),
+                patch("wsl_manager.subprocess.run", return_value=CompletedProcess([], code, output, b"")),
+                self.assertRaisesRegex(WslCommandError, message),
+            ):
+                update_wsl()
 
 
 class FormatSizeTests(unittest.TestCase):

@@ -1,14 +1,20 @@
 """Funções de baixo nível para interagir com o WSL via wsl.exe."""
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 CREATE_NO_WINDOW = 0x08000000
 WSL_EXE = "wsl.exe"
 LXSS_REGISTRY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+WSL_LATEST_RELEASE_URL = "https://api.github.com/repos/microsoft/WSL/releases/latest"
 
 
 @dataclass
@@ -17,6 +23,13 @@ class Distro:
     state: str
     version: str
     is_default: bool
+
+
+@dataclass(frozen=True)
+class WslUpdateCheck:
+    installed: str
+    latest: str
+    available: bool
 
 
 class WslError(RuntimeError):
@@ -146,6 +159,98 @@ def stop_distro(name: str) -> None:
 def shutdown_all() -> None:
     """Encerra todas as distros WSL em execução."""
     _run_action(["--shutdown"], "encerrar todas as distros")
+
+
+def _installed_wsl_version() -> str:
+    try:
+        result = _run_wsl(["--version"])
+    except OSError as exc:
+        raise WslError(f"Não foi possível consultar a versão do WSL: {exc}") from exc
+    stdout = _decode_console_table(result.stdout).strip()
+    first_line = stdout.partition("\n")[0].rstrip()
+    match = re.fullmatch(r"[^:：]+[:：]\s*([0-9]{1,10}(?:\.[0-9]{1,10}){2,3})", first_line)
+    if result.returncode == 0 and match and re.search(r"\bWSL\b", first_line, re.IGNORECASE):
+        return match[1]
+    if result.returncode != 0:
+        detail = _decode_console_table(result.stderr).strip() or stdout
+        if "--version" not in detail:
+            first_detail = detail.splitlines()[0] if detail else ""
+            raise WslError(
+                f"Não foi possível consultar a versão do WSL (código {result.returncode}). "
+                f"Versões antigas integradas ao Windows podem não oferecer wsl --version.\n{first_detail}".rstrip()
+            )
+    raise WslError(
+        "O WSL não informou a versão do pacote. Versões antigas integradas ao Windows "
+        "podem não oferecer wsl --version. Consulte o Windows Update para essas versões."
+    )
+
+
+def _latest_wsl_version() -> str:
+    request = Request(WSL_LATEST_RELEASE_URL, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "wslView",
+    })
+    try:
+        with urlopen(request, timeout=8) as response:
+            payload = json.loads(response.read(1024 * 1024))
+    except HTTPError as exc:
+        if exc.code == 429 or (exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0"):
+            raise WslError("O GitHub limitou as consultas de atualização. Tente novamente mais tarde.") from exc
+        raise WslError(f"O GitHub não respondeu à consulta de atualização (HTTP {exc.code}).") from exc
+    except (OSError, HTTPException) as exc:
+        raise WslError("Não foi possível conectar ao GitHub. Verifique a conexão e tente novamente.") from exc
+    except (ValueError, RecursionError) as exc:
+        raise WslError("O GitHub retornou uma resposta inválida para a versão estável do WSL.") from exc
+    if isinstance(payload, dict) and payload.get("draft") is False and payload.get("prerelease") is False:
+        tag = payload.get("tag_name")
+        if isinstance(tag, str) and (match := re.fullmatch(r"v?([0-9]{1,10}(?:\.[0-9]{1,10}){2,3})", tag)):
+            return match[1]
+    raise WslError("Não foi possível identificar uma versão estável do WSL na resposta do GitHub.")
+
+
+def _wsl_version_key(version: str) -> tuple[int, ...]:
+    parts = tuple(map(int, version.split(".")))
+    return parts + (0,) * (4 - len(parts))
+
+
+def check_wsl_update() -> WslUpdateCheck:
+    """Compara o pacote instalado com a publicação estável da Microsoft."""
+    installed = _installed_wsl_version()
+    latest = _latest_wsl_version()
+    return WslUpdateCheck(installed, latest, _wsl_version_key(installed) < _wsl_version_key(latest))
+
+
+def update_wsl() -> bool:
+    """Executa o atualizador oficial; retorna se o comando pediu reinicialização."""
+    try:
+        result = _run_wsl(["--update"], timeout=None)
+    except OSError as exc:
+        if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 740:
+            raise WslError("A atualização requer permissão. Abra o wslView como administrador e tente novamente.") from exc
+        raise WslError(f"Não foi possível iniciar a atualização do WSL: {exc}") from exc
+    code = result.returncode & 0xFFFFFFFF
+    if code == 0:
+        return False
+    if code in (3010, 0x80070BC2):
+        return True
+
+    stderr = _decode_console_table(result.stderr).strip()
+    stdout = _decode_console_table(result.stdout).strip()
+    detail = stderr or stdout
+    output = f"{stdout}\n{stderr}"
+    message = f"Falha ao atualizar o WSL (código {result.returncode})."
+    if code in (5, 740, 0x80070005, 0x800702E4) or re.search(
+        r"\b(?:ERROR_ELEVATION_REQUIRED|ERROR_ACCESS_DENIED|E_ACCESSDENIED|0x800702E4|0x80070005)\b",
+        output, re.IGNORECASE,
+    ):
+        message = "A atualização requer permissão. Abra o wslView como administrador e tente novamente."
+    elif code in (1223, 1602, 0x800704C7, 0x80070642) or re.search(
+        r"\b(?:ERROR_CANCELLED|ERROR_INSTALL_USEREXIT|0x800704C7|0x80070642)\b", output, re.IGNORECASE,
+    ):
+        message = "A instalação da atualização do WSL foi cancelada."
+    if detail:
+        message = f"{message}\n{detail[-1200:]}"
+    raise WslCommandError(message, result.returncode, stderr)
 
 
 def get_os_pretty_name(name: str) -> str | None:
