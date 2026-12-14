@@ -65,17 +65,23 @@ class DecodeConsoleTableTests(unittest.TestCase):
         self.assertEqual(_decode_console_table(raw), "NAME\tSTATE\n")
 
     def test_fallback_utf8(self) -> None:
-        # Tamanho ímpar de bytes força UnicodeDecodeError ao tentar utf-16
-        # (que exige número par de bytes) — só assim o fallback é exercitado
-        # de fato. Um número par de bytes UTF-8 raramente falha o decode
-        # utf-16 (produz só texto ilegível em vez de levantar exceção), que é
-        # justamente a causa raiz do bug histórico da coluna S.O. deste projeto.
         raw = "erro!".encode("utf-8")
         self.assertEqual(len(raw) % 2, 1)
         self.assertEqual(_decode_console_table(raw), "erro!")
 
+    def test_utf8_com_numero_par_de_bytes(self) -> None:
+        raw = b"Falha na execu\xc3\xa7\xc3\xa3o!"
+        self.assertEqual(len(raw) % 2, 0)
+        self.assertEqual(_decode_console_table(raw), "Falha na execução!")
+
 
 class WslListTests(unittest.TestCase):
+    def test_lista_tabela_utf8_par_com_crlf(self) -> None:
+        raw = b"NAME STATE VERSION\r\n* Ubuntu Running 2\r\n"
+        self.assertEqual(len(raw) % 2, 0)
+        with patch("wsl_manager._run_wsl", return_value=CompletedProcess("wsl", 0, raw, b"")):
+            self.assertEqual(list_distros(), [Distro("Ubuntu", "Running", "2", True)])
+
     def test_confirma_lista_vazia_com_modo_quiet(self) -> None:
         verbose = CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b"")
         quiet = CompletedProcess("wsl", 0, b"", b"")

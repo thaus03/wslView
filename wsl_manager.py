@@ -57,17 +57,12 @@ def _run_wsl(args: list[str], timeout: float | None = 15) -> subprocess.Complete
 
 
 def _decode_console_table(raw: bytes) -> str:
-    """Decodifica texto tabular impresso pelo próprio wsl.exe (UTF-16 nativo do Windows).
-
-    Usa "utf-16" (não "utf-16-le") de propósito: autodetecta e remove o
-    BOM quando presente, em vez de assumir sua ausência.
-    """
-    for encoding in ("utf-16", "utf-8"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace")
+    """Decodifica texto do wsl.exe em UTF-16 ou UTF-8 (WSL_UTF8=1)."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if raw[1::2].count(b"\0") > raw[::2].count(b"\0"):
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def _decode_linux_output(raw: bytes) -> str:
@@ -125,18 +120,12 @@ def list_distros() -> list[Distro]:
     return _parse_distro_list(_decode_console_table(result.stdout))
 
 
-def _decode_action_diagnostic(raw: bytes) -> str:
-    if b"\0" in raw or raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return _decode_console_table(raw).strip()
-    return _decode_linux_output(raw).strip()
-
-
 def _run_action(args: list[str], operation: str) -> None:
     result = _run_wsl(args)
     if result.returncode == 0:
         return
-    stderr = _decode_action_diagnostic(result.stderr)
-    detail = stderr or _decode_action_diagnostic(result.stdout)
+    stderr = _decode_console_table(result.stderr).strip()
+    detail = stderr or _decode_console_table(result.stdout).strip()
     message = f"Falha ao {operation} (código {result.returncode})."
     if detail:
         message = f"{message}\n{detail}"
