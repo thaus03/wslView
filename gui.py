@@ -25,7 +25,7 @@ from controller import (
 from theme import COLORS, DIMENSIONS, SPACING
 from wsl_manager import Distro, DistroState, WslUpdateCheck, format_size
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 WINDOW_TITLE = "wslView"
 WINDOW_SIZE = "760x360"
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "icon.ico"

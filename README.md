@@ -44,11 +44,11 @@ python main.py
 - Iniciar uma distro selecionada (o comando `true` termina imediatamente;
   o wslView não mantém nenhum processo rodando para impedir que a distro pare)
 - Parar uma distro selecionada
-- Encerrar todas as distros de uma vez ("Shutdown All")
+- Encerrar todas as distros de uma vez com **Encerrar todas…**
 - Exibir o tamanho lógico do arquivo VHDX no Windows (WSL2), em unidades binárias
   (KiB, MiB, GiB, TiB). Não representa o uso dentro do Linux nem o espaço
   fisicamente ocupado no disco do Windows. Veja **Ajuda → Tamanho do VHDX**.
-- Atualização de status via botão "Refresh" (sem polling automático)
+- Atualização de status pelo botão **Atualizar** (sem polling automático)
 
 O nome na coluna **S.O.** vem de `/etc/os-release` e só é consultado para
 distribuições em execução na listagem mais recente. Um nome encontrado é reutilizado enquanto a distribuição
@@ -97,7 +97,8 @@ Os pacotes ainda não são assinados; veja a [avaliação de assinatura](docs/as
 
 ## Changelog
 
-Veja as [Releases do GitHub](https://github.com/thaus03/wslView/releases) para o changelog detalhado de cada versão.
+Veja o [changelog](CHANGELOG.md) para o histórico de mudanças e as
+[Releases do GitHub](https://github.com/thaus03/wslView/releases) para os downloads.
 
 ## Verificações locais
 
