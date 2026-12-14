@@ -14,10 +14,12 @@ from urllib.error import HTTPError, URLError
 from wsl_manager import (
     WSL_LATEST_RELEASE_URL,
     Distro,
+    DistroState,
     WslAccessError,
     WslCommandError,
     WslError,
     WslNotFoundError,
+    WslOutputError,
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
@@ -58,17 +60,36 @@ class ParseDistroListTests(unittest.TestCase):
         self.assertTrue(distros[0].is_default)
         self.assertFalse(distros[1].is_default)
 
-    def test_linha_curta_e_descartada(self) -> None:
+    def test_linha_curta_invalida_a_tabela(self) -> None:
         output = "NAME      STATE     VERSION\n" "  incompleta\n" "  Ubuntu  Running   2\n"
-        distros = _parse_distro_list(output)
-        self.assertEqual(len(distros), 1)
-        self.assertEqual(distros[0].name, "Ubuntu")
+        with self.assertRaises(WslOutputError):
+            _parse_distro_list(output)
 
     def test_saida_so_com_cabecalho(self) -> None:
         self.assertEqual(_parse_distro_list("NAME      STATE     VERSION\n"), [])
 
     def test_saida_vazia(self) -> None:
-        self.assertEqual(_parse_distro_list(""), [])
+        with self.assertRaises(WslOutputError):
+            _parse_distro_list("")
+
+    def test_saida_real(self) -> None:
+        fixture = Path(__file__).with_name("fixtures") / "wsl-list-verbose.txt"
+        distros = _parse_distro_list(fixture.read_text(encoding="utf-8"))
+        self.assertEqual(distros, [
+            Distro("Ubuntu", "Running", "2", True),
+            Distro("Alpine", "Stopped", "2", False),
+            Distro("Ubuntu-20.04", "Stopped", "2", False),
+        ])
+
+    def test_preserva_nome_e_estado_inedito(self) -> None:
+        raw = "NAME          STATE             VERSION\n* Ubuntu Lab    Future State      2\n"
+        self.assertEqual(_parse_distro_list(raw), [Distro("Ubuntu Lab", "Future State", "2", True)])
+
+    def test_normaliza_estados_conhecidos(self) -> None:
+        for state in DistroState:
+            with self.subTest(state=state):
+                distro = Distro("Ubuntu", state.value.upper(), "2", True)
+                self.assertIs(distro.state, state)
 
 
 class DecodeConsoleTableTests(unittest.TestCase):
@@ -81,7 +102,7 @@ class DecodeConsoleTableTests(unittest.TestCase):
         self.assertEqual(_decode_console_table(raw), "NAME\tSTATE\n")
 
     def test_fallback_utf8(self) -> None:
-        raw = "erro!".encode("utf-8")
+        raw = b"erro!"
         self.assertEqual(len(raw) % 2, 1)
         self.assertEqual(_decode_console_table(raw), "erro!")
 
@@ -92,6 +113,22 @@ class DecodeConsoleTableTests(unittest.TestCase):
 
 
 class WslListTests(unittest.TestCase):
+    def test_erro_de_formato_com_codigo_de_saida_zero_nao_vira_lista_vazia(self) -> None:
+        for raw in (
+            b"Aviso do WSL\n",
+            b"NAME STATE VERSION\n  Ubuntu  Running  x\n",
+            b"NAME STATE VERSION\n  Ubuntu  Running  2  3\n",
+            b"NAME STATE VERSION\n  Ubuntu  Running  2\n  Ubuntu  Stopped  2\n",
+        ):
+            with (
+                self.subTest(raw=raw),
+                patch("wsl_manager._run_wsl", return_value=CompletedProcess("wsl", 0, raw, b"")) as run,
+                self.assertRaises(WslOutputError) as raised,
+            ):
+                list_distros()
+            self.assertEqual(raised.exception.detail, raw.decode())
+            run.assert_called_once_with(["--list", "--verbose"])
+
     def test_lista_tabela_utf8_par_com_crlf(self) -> None:
         raw = b"NAME STATE VERSION\r\n* Ubuntu Running 2\r\n"
         self.assertEqual(len(raw) % 2, 0)
@@ -312,6 +349,23 @@ class FormatSizeTests(unittest.TestCase):
 
 
 class VhdxSizeTests(unittest.TestCase):
+    def test_subchave_sem_acesso_nao_impede_localizar_outro_vhdx(self) -> None:
+        winreg = MagicMock()
+        root = object()
+        entry = object()
+        root_key = MagicMock(__enter__=MagicMock(return_value=root))
+        good_key = MagicMock(__enter__=MagicMock(return_value=entry))
+        winreg.EnumKey.side_effect = ["inacessível", "válida"]
+        winreg.OpenKey.side_effect = [root_key, PermissionError(EACCES, "negado"), good_key]
+        winreg.QueryValueEx.side_effect = [("Ubuntu", 1), ("/discos", 1), FileNotFoundError()]
+        errors: list[WslAccessError] = []
+        with patch.dict(sys.modules, {"winreg": winreg}):
+            self.assertEqual(get_vhdx_paths({"Ubuntu"}, report_error=errors.append), {
+                "Ubuntu": Path("/discos/ext4.vhdx"),
+            })
+        self.assertEqual([error.code for error in errors], [EACCES])
+        self.assertEqual(winreg.EnumKey.call_args_list, [call(root, 0), call(root, 1)])
+
     def test_registro_ausente_difere_de_acesso_negado(self) -> None:
         winreg = MagicMock()
         with patch.dict(sys.modules, {"winreg": winreg}):

@@ -11,6 +11,8 @@ from time import monotonic, sleep
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, call, patch
 
+from wsl_manager import WslError
+
 
 class FakeRoot:
     def __init__(self) -> None:
@@ -233,11 +235,11 @@ class GuiWorkerTests(unittest.TestCase):
         result = self.gui.WslUpdateCheck
         self.gui.messagebox.askyesno.return_value = False
         with (
-            patch.object(self.app, "_load_distros") as refresh,
-            patch.object(self.gui, "update_wsl") as update,
-            patch.object(self.gui, "check_wsl_update", side_effect=[
+            patch.object(self.app._controller, "load_distros") as refresh,
+            patch.object(self.app._controller.wsl, "update_wsl") as update,
+            patch.object(self.app._controller.wsl, "check_wsl_update", side_effect=[
                 result("3.0.5.0", "3.0.5", False),
-                self.gui.WslError("Verifique a conexão"),
+                WslError("Verifique a conexão"),
                 result("2.9.9.0", "3.0.5", True),
             ]),
         ):
@@ -270,9 +272,9 @@ class GuiWorkerTests(unittest.TestCase):
 
         result = self.gui.WslUpdateCheck("2.9.9.0", "3.0.5", True)
         with (
-            patch.object(self.gui, "check_wsl_update", return_value=result),
-            patch.object(self.gui, "update_wsl", side_effect=install) as update,
-            patch.object(self.gui, "list_distros", return_value=[
+            patch.object(self.app._controller.wsl, "check_wsl_update", return_value=result),
+            patch.object(self.app._controller.wsl, "update_wsl", side_effect=install) as update,
+            patch.object(self.app._controller.wsl, "list_distros", return_value=[
                 self.gui.Distro("Debian", "Stopped", "1", False),
             ]) as list_distros,
         ):
@@ -305,9 +307,9 @@ class GuiWorkerTests(unittest.TestCase):
     def test_falha_na_instalacao_do_wsl_exibe_o_erro_e_atualiza_lista(self):
         result = self.gui.WslUpdateCheck("2.9.9.0", "3.0.5", True)
         with (
-            patch.object(self.gui, "check_wsl_update", return_value=result),
-            patch.object(self.gui, "update_wsl", side_effect=self.gui.WslError("Permissão necessária")),
-            patch.object(self.gui, "list_distros", return_value=[]) as list_distros,
+            patch.object(self.app._controller.wsl, "check_wsl_update", return_value=result),
+            patch.object(self.app._controller.wsl, "update_wsl", side_effect=WslError("Permissão necessária")),
+            patch.object(self.app._controller.wsl, "list_distros", return_value=[]) as list_distros,
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
@@ -482,7 +484,9 @@ class GuiWorkerTests(unittest.TestCase):
         ]
         with (
             patch("wsl_manager.subprocess.run", side_effect=listing),
-            patch.object(self.gui, "get_os_pretty_name", side_effect=["Ubuntu antigo", "Ubuntu novo"]) as get_os,
+            patch.object(self.app._controller.wsl, "get_os_pretty_name", side_effect=[
+                "Ubuntu antigo", "Ubuntu novo",
+            ]) as get_os,
         ):
             for pretty_name, calls in (("Ubuntu antigo", 1), ("Ubuntu antigo", 1), ("—", 1), ("Ubuntu novo", 2)):
                 self.app.refresh()
@@ -525,7 +529,9 @@ class GuiWorkerTests(unittest.TestCase):
         inaccessible_disk.stat.side_effect = PermissionError("acesso negado")
         with (
             patch("wsl_manager.subprocess.run", side_effect=responses) as runner,
-            patch.object(self.gui, "get_vhdx_paths", return_value={"Ubuntu": disk, "Debian": inaccessible_disk}) as paths,
+            patch.object(
+                self.app._controller.registry, "get_vhdx_paths", return_value={"Ubuntu": disk, "Debian": inaccessible_disk},
+            ) as paths,
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
@@ -644,9 +650,9 @@ class GuiWorkerTests(unittest.TestCase):
         )
         for handler, command, state in handlers:
             with self.subTest(command=command):
-                with patch.object(self.gui, "list_distros", return_value=[
+                with patch.object(self.app._controller.wsl, "list_distros", return_value=[
                     self.gui.Distro("Ubuntu", state, "1", True),
-                ]), patch.object(self.gui, "get_os_pretty_name", return_value=None):
+                ]), patch.object(self.app._controller.wsl, "get_os_pretty_name", return_value=None):
                     self.app.refresh()
                     self.pump_until(lambda: self.app._results is None)
                 self.app._table.selection_set("Ubuntu")
@@ -694,7 +700,7 @@ class GuiWorkerTests(unittest.TestCase):
         self.app._table.selection_set("Ubuntu")
         self.gui.messagebox.askyesno.return_value = False
 
-        with patch.object(self.gui, "stop_distro") as stop:
+        with patch.object(self.app._controller.wsl, "stop_distro") as stop:
             self.app._on_stop()
             stop.assert_not_called()
 
@@ -706,11 +712,15 @@ class GuiWorkerTests(unittest.TestCase):
 
     def test_menu_e_botoes_respeitam_o_estado_da_distribuicao(self):
         distros = [
-            self.gui.Distro("Ubuntu", "Stopped", "1", True),
+            self.gui.Distro("Ubuntu", "STOPPED", "1", True),
             self.gui.Distro("Debian", "Running", "1", False),
             self.gui.Distro("Alpine", "Installing", "2", False),
+            self.gui.Distro("Arch", "FutureState", "2", False),
         ]
         self.app._render_distros(distros)
+        self.assertEqual(self.app._table.rows["Ubuntu"]["state"], "Parada")
+        self.assertEqual(self.app._table.rows["Alpine"]["state"], "Instalando")
+        self.assertEqual(self.app._table.rows["Arch"]["state"], "Desconhecido (FutureState)")
         menu = self.app._distro_menu
 
         for name, start, stop in (
@@ -718,6 +728,7 @@ class GuiWorkerTests(unittest.TestCase):
             ("Ubuntu", "normal", "disabled"),
             ("Debian", "disabled", "normal"),
             ("Alpine", "disabled", "disabled"),
+            ("Arch", "disabled", "disabled"),
         ):
             with self.subTest(name=name):
                 if name is not None:

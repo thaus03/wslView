@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -19,12 +20,28 @@ LXSS_REGISTRY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
 WSL_LATEST_RELEASE_URL = "https://api.github.com/repos/microsoft/WSL/releases/latest"
 
 
+class DistroState(str, Enum):
+    RUNNING = "Running"
+    STOPPED = "Stopped"
+    INSTALLING = "Installing"
+    UNINSTALLING = "Uninstalling"
+    CONVERTING = "Converting"
+    EXPORTING = "Exporting"
+    COMPACTING = "Compacting"
+
+
+_DISTRO_STATES = {state.value.casefold(): state for state in DistroState}
+
+
 @dataclass
 class Distro:
     name: str
     state: str
     version: str
     is_default: bool
+
+    def __post_init__(self) -> None:
+        self.state = _DISTRO_STATES.get(self.state.casefold(), self.state)
 
 
 @dataclass(frozen=True)
@@ -77,6 +94,14 @@ class WslTimeoutError(WslError):
     def __init__(self, message: str, cause: subprocess.TimeoutExpired | None = None) -> None:
         super().__init__(message)
         self.detail = f"Comando: {cause.cmd!r}\nLimite: {cause.timeout} s" if cause else ""
+
+
+class WslOutputError(WslError):
+    category = "Saída não reconhecida"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("O WSL retornou uma lista de distribuições em formato não reconhecido. Tente novamente.")
+        self.detail = detail
 
 
 def _system_windows_directory() -> Path:
@@ -143,23 +168,27 @@ def _decode_linux_output(raw: bytes) -> str:
 
 
 def _parse_distro_list(output: str) -> list[Distro]:
-    """Parseia a saída de `wsl --list --verbose` já decodificada.
-
-    Função pura (sem subprocess) para poder ser testada com `unittest`
-    fora do Windows — `subprocess.run(creationflags=...)` levanta
-    ValueError em qualquer SO que não seja Windows, então extrair o
-    parsing do corpo de list_distros() é o que torna esse trecho
-    testável em Linux/CI.
-    """
-    distros: list[Distro] = []
+    """Valida e interpreta a tabela de `wsl --list --verbose` já decodificada."""
     lines = [line for line in output.splitlines() if line.strip()]
+    if not lines or lines[0].split() != ["NAME", "STATE", "VERSION"]:
+        raise WslOutputError(output)
+
+    distros: list[Distro] = []
+    names: set[str] = set()
     for line in lines[1:]:
-        is_default = line.strip().startswith("*")
-        cleaned = line.replace("*", "", 1).strip()
-        parts = cleaned.split()
+        row = line.strip()
+        is_default = row.startswith("*")
+        if is_default:
+            row = row[1:].lstrip()
+        parts = re.split(r"\s{2,}|\t+", row)
         if len(parts) < 3:
-            continue
-        name, state, version = parts[0], parts[1], parts[2]
+            parts = row.rsplit(maxsplit=2)
+        if len(parts) != 3:
+            raise WslOutputError(output)
+        name, state, version = parts
+        if not re.fullmatch(r"[1-9][0-9]*", version) or name in names:
+            raise WslOutputError(output)
+        names.add(name)
         distros.append(Distro(name=name, state=state, version=version, is_default=is_default))
     return distros
 

@@ -1,0 +1,4 @@
+  NAME            STATE           VERSION
+* Ubuntu          Running         2
+  Alpine          Stopped         2
+  Ubuntu-20.04    Stopped         2
