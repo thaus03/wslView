@@ -94,7 +94,6 @@ class WslViewApp(ctk.CTk):
 
         self._has_snapshot = False
         self._distros: dict[str, Distro] = {}
-        self._menus: dict[str, tk.Menu] = {}
         self._results: ResultQueue | None = None
         self._poll_id: str | None = None
         self._closed = Event()
@@ -113,16 +112,7 @@ class WslViewApp(ctk.CTk):
         super().destroy()
 
     def _build_menubar(self) -> None:
-        """Menu nativo do Windows (tkinter.Menu — o CustomTkinter não tem
-        substituto temático, mesma limitação já aceita pelos diálogos do
-        tkinter.messagebox usados no resto do app).
-
-        Guarda os submenus em self._menus pra próximas funcionalidades só
-        precisarem de um add_command/add_separator, sem redecidir estrutura.
-        O menu "Arquivo" só é criado quando a primeira ação que não depende
-        de seleção (Importar/Instalar) existir — um cascade vazio é pior
-        experiência que não ter o menu ainda.
-        """
+        """Menu nativo da janela."""
         menubar = tk.Menu(self)
 
         distro_menu = tk.Menu(menubar, tearoff=False)
@@ -133,11 +123,8 @@ class WslViewApp(ctk.CTk):
         distro_menu.add_command(label=SHUTDOWN_LABEL, command=self._on_shutdown_all)
         menubar.add_cascade(label="Distribuição", menu=distro_menu)
 
-        ajuda_menu = tk.Menu(menubar, tearoff=False)
-        menubar.add_cascade(label="Ajuda", menu=ajuda_menu)
-
         self.config(menu=menubar)
-        self._menus = {"distro": distro_menu, "ajuda": ajuda_menu}
+        self._distro_menu = distro_menu
 
     def _build_widgets(self) -> None:
         self._style = ttk.Style(self)
@@ -368,14 +355,13 @@ class WslViewApp(ctk.CTk):
         return None
 
     def _sync_action_controls(self, _event: tk.Event | None = None) -> None:
-        distro_menu = self._menus["distro"]
         for label, button, state in (
             (START_LABEL, self._start_button, "Stopped"),
             (STOP_LABEL, self._stop_button, "Running"),
         ):
             control_state = "normal" if self._action_target(state) is not None else "disabled"
             button.configure(state=control_state)
-            distro_menu.entryconfigure(label, state=control_state)
+            self._distro_menu.entryconfigure(label, state=control_state)
 
     def _on_start(self) -> None:
         name = self._action_target("Stopped")

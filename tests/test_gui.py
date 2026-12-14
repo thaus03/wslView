@@ -19,6 +19,7 @@ class FakeRoot:
         self.geometry = Mock()
         self.minsize = Mock()
         self.iconbitmap = Mock()
+        self.config = Mock()
 
     def after(self, _delay, callback, *args):
         callback_id = object()
@@ -75,6 +76,7 @@ class FakeTable:
 def _load_gui():
     tk = ModuleType("tkinter")
     tk.messagebox = SimpleNamespace(showerror=Mock(), showinfo=Mock(), askyesno=Mock(return_value=True))
+    tk.Menu = Mock(side_effect=lambda *_args, **_kwargs: Mock())
     tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
     ctk.CTk = FakeRoot
@@ -112,11 +114,7 @@ class GuiWorkerTests(unittest.TestCase):
             app._start_button = Mock()
             app._stop_button = Mock()
 
-        def build_menubar(app):
-            app._menus = {"distro": Mock()}
-
         with (
-            patch.object(self.gui.WslViewApp, "_build_menubar", build_menubar),
             patch.object(self.gui.WslViewApp, "_build_widgets", build_widgets),
         ):
             self.app = self.gui.WslViewApp()
@@ -140,6 +138,11 @@ class GuiWorkerTests(unittest.TestCase):
 
         self.app._table.focus.return_value = "Ubuntu"
         self.assertIsNone(self.app._select_first_row(None))
+
+    def test_menu_exibe_apenas_submenus_com_acoes(self):
+        menubar = self.app.config.call_args.kwargs["menu"]
+        menubar.add_cascade.assert_called_once_with(label="Distribuição", menu=self.app._distro_menu)
+        self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
 
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [
@@ -372,7 +375,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.gui.Distro("Alpine", "Installing", "2", False),
         ]
         self.app._render_distros(distros)
-        menu = self.app._menus["distro"]
+        menu = self.app._distro_menu
 
         for name, start, stop in (
             (None, "disabled", "disabled"),
