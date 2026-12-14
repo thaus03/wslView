@@ -97,13 +97,28 @@ def _parse_distro_list(output: str) -> list[Distro]:
     return distros
 
 
+def _confirm_no_distros() -> bool:
+    try:
+        result = _run_wsl(["--list", "--all", "--quiet"])
+    except (WslError, OSError):
+        return False
+    return (
+        result.returncode == 0
+        and not _decode_console_table(result.stdout).strip()
+        and not _decode_console_table(result.stderr).strip()
+    )
+
+
 def list_distros() -> list[Distro]:
     """Lista as distros WSL instaladas com nome, estado e versão."""
     result = _run_wsl(["--list", "--verbose"])
     if result.returncode != 0:
+        if _confirm_no_distros():
+            return []
         stderr_text = _decode_console_table(result.stderr).strip()
+        detail = stderr_text or _decode_console_table(result.stdout).strip()
         raise WslCommandError(
-            stderr_text or "wsl.exe retornou um erro ao listar as distros.",
+            detail or "wsl.exe retornou um erro ao listar as distros.",
             result.returncode,
             stderr_text,
         )

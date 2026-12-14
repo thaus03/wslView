@@ -94,6 +94,18 @@ class GuiWorkerTests(unittest.TestCase):
                 self.fail("A operação gráfica não terminou a tempo")
             sleep(0.005)
 
+    def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
+        responses = [
+            CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b""),
+            CompletedProcess("wsl", 0, b"", b""),
+        ]
+        with patch("wsl_manager.subprocess.run", side_effect=responses):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+
+        self.assertEqual(self.app._row_frames, {})
+        self.app.status_var.set.assert_called_once_with("Nenhuma distro WSL instalada.")
+
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()
         detail_started = Event()

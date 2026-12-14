@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 from subprocess import CompletedProcess, TimeoutExpired
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from wsl_manager import (
     Distro,
@@ -11,6 +11,7 @@ from wsl_manager import (
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
+    list_distros,
     shutdown_all,
     start_distro,
     stop_distro,
@@ -72,6 +73,39 @@ class DecodeConsoleTableTests(unittest.TestCase):
         raw = "erro!".encode("utf-8")
         self.assertEqual(len(raw) % 2, 1)
         self.assertEqual(_decode_console_table(raw), "erro!")
+
+
+class WslListTests(unittest.TestCase):
+    def test_confirma_lista_vazia_com_modo_quiet(self) -> None:
+        verbose = CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b"")
+        quiet = CompletedProcess("wsl", 0, b"", b"")
+        with patch("wsl_manager._run_wsl", side_effect=[verbose, quiet]) as run:
+            self.assertEqual(list_distros(), [])
+        self.assertEqual(run.call_args_list, [
+            call(["--list", "--verbose"]),
+            call(["--list", "--all", "--quiet"]),
+        ])
+
+    def test_exibe_stderr_quando_modo_quiet_lista_distro(self) -> None:
+        verbose = CompletedProcess("wsl", 2, b"", "Acesso negado".encode("utf-16-le"))
+        quiet = CompletedProcess("wsl", 0, "Ubuntu\n".encode("utf-16-le"), b"")
+        with (
+            patch("wsl_manager._run_wsl", side_effect=[verbose, quiet]),
+            self.assertRaisesRegex(WslCommandError, "Acesso negado") as raised,
+        ):
+            list_distros()
+        self.assertEqual(raised.exception.returncode, 2)
+
+    def test_preserva_stdout_original_quando_modo_quiet_falha(self) -> None:
+        verbose = CompletedProcess("wsl", 2, "Falha ao listar".encode("utf-16-le"), b"")
+        for quiet in (CompletedProcess("wsl", 3, b"", b""), WslTimeoutError("timeout")):
+            with (
+                self.subTest(quiet=quiet),
+                patch("wsl_manager._run_wsl", side_effect=[verbose, quiet]),
+                self.assertRaisesRegex(WslCommandError, "Falha ao listar") as raised,
+            ):
+                list_distros()
+            self.assertEqual(raised.exception.returncode, 2)
 
 
 class WslActionTests(unittest.TestCase):
