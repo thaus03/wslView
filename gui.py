@@ -38,6 +38,19 @@ WINDOW_TITLE = "wslView"
 WINDOW_SIZE = "760x360"
 SCROLLBAR_RESERVE_FALLBACK = 16
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "icon.ico"
+REFRESH_LABEL = "Atualizar"
+START_LABEL = "Iniciar"
+STOP_LABEL = "Parar"
+SHUTDOWN_LABEL = "Encerrar todas..."
+DISTRO_STATE_LABELS = {
+    "Running": "Em execução",
+    "Stopped": "Parada",
+    "Installing": "Instalando",
+    "Uninstalling": "Desinstalando",
+    "Converting": "Convertendo",
+    "Exporting": "Exportando",
+    "Compacting": "Compactando",
+}
 
 
 @dataclass(frozen=True)
@@ -64,7 +77,7 @@ class ColumnSpec:
 
 
 COLUMN_SPECS: tuple[ColumnSpec, ...] = (
-    ColumnSpec("Distro", 200, 3),
+    ColumnSpec("Distribuição", 200, 3),
     ColumnSpec("Status", 100, 0),
     ColumnSpec("WSL", 50, 0),
     ColumnSpec("S.O.", 190, 2),
@@ -125,12 +138,12 @@ class WslViewApp(ctk.CTk):
         menubar = tk.Menu(self)
 
         distro_menu = tk.Menu(menubar, tearoff=False)
-        distro_menu.add_command(label="Atualizar", command=self.refresh)
-        distro_menu.add_command(label="Iniciar", command=self._on_start)
-        distro_menu.add_command(label="Parar", command=self._on_stop)
+        distro_menu.add_command(label=REFRESH_LABEL, command=self.refresh)
+        distro_menu.add_command(label=START_LABEL, command=self._on_start)
+        distro_menu.add_command(label=STOP_LABEL, command=self._on_stop)
         distro_menu.add_separator()
-        distro_menu.add_command(label="Encerrar todas...", command=self._on_shutdown_all)
-        menubar.add_cascade(label="Distro", menu=distro_menu)
+        distro_menu.add_command(label=SHUTDOWN_LABEL, command=self._on_shutdown_all)
+        menubar.add_cascade(label="Distribuição", menu=distro_menu)
 
         ajuda_menu = tk.Menu(menubar, tearoff=False)
         menubar.add_cascade(label="Ajuda", menu=ajuda_menu)
@@ -171,7 +184,7 @@ class WslViewApp(ctk.CTk):
 
         ctk.CTkButton(
             primary_group,
-            text="Refresh",
+            text=REFRESH_LABEL,
             command=self.refresh,
             width=90,
             height=DIMENSIONS["control_height"],
@@ -185,7 +198,7 @@ class WslViewApp(ctk.CTk):
 
         ctk.CTkButton(
             primary_group,
-            text="Start",
+            text=START_LABEL,
             command=self._on_start,
             width=90,
             height=DIMENSIONS["control_height"],
@@ -194,7 +207,7 @@ class WslViewApp(ctk.CTk):
 
         ctk.CTkButton(
             primary_group,
-            text="Stop",
+            text=STOP_LABEL,
             command=self._on_stop,
             width=90,
             height=DIMENSIONS["control_height"],
@@ -218,7 +231,7 @@ class WslViewApp(ctk.CTk):
 
         ctk.CTkButton(
             danger_group,
-            text="Shutdown All",
+            text=SHUTDOWN_LABEL,
             command=self._on_shutdown_all,
             width=120,
             height=DIMENSIONS["control_height"],
@@ -329,7 +342,7 @@ class WslViewApp(ctk.CTk):
         self._clear_rows()
         self._has_snapshot = True
         if not distros:
-            self.status_var.set("Nenhuma distro WSL instalada.")
+            self.status_var.set("Nenhuma distribuição WSL instalada.")
             return
 
         for distro in distros:
@@ -337,11 +350,13 @@ class WslViewApp(ctk.CTk):
         if selected is not None and selected in self._row_frames:
             self._select(selected)
 
-        self.status_var.set(f"{len(distros)} distro(s) encontrada(s).")
+        status = "1 distribuição encontrada." if len(distros) == 1 else f"{len(distros)} distribuições encontradas."
+        self.status_var.set(status)
 
     def _add_row(self, distro: Distro) -> None:
         label = f"{distro.name} *" if distro.is_default else distro.name
-        values = (label, distro.state, distro.version, "—", "—")
+        state = DISTRO_STATE_LABELS.get(distro.state, f"Desconhecido ({distro.state})")
+        values = (label, state, distro.version, "—", "—")
 
         row = ctk.CTkFrame(self.list_frame, fg_color="transparent")
         row.pack(fill="x", pady=SPACING["xs"])
@@ -372,7 +387,7 @@ class WslViewApp(ctk.CTk):
 
     def _selected_distro(self) -> str | None:
         if self._selected_name is None:
-            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distro na lista.")
+            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
             return None
         return self._selected_name
 
@@ -397,7 +412,7 @@ class WslViewApp(ctk.CTk):
             return
         if not messagebox.askyesno(
             WINDOW_TITLE,
-            "Isso vai encerrar TODAS as distros WSL em execução. Continuar?",
+            "Isso vai encerrar TODAS as distribuições WSL em execução. Continuar?",
             icon="warning",
         ):
             return

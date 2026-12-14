@@ -104,7 +104,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.pump_until(lambda: self.app._results is None)
 
         self.assertEqual(self.app._row_frames, {})
-        self.app.status_var.set.assert_called_once_with("Nenhuma distro WSL instalada.")
+        self.app.status_var.set.assert_called_once_with("Nenhuma distribuição WSL instalada.")
 
     def test_falha_de_refresh_mantem_as_linhas_e_a_selecao(self):
         responses = [_listing("* Ubuntu Stopped 1"), TimeoutExpired("wsl", 15)]
