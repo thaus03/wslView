@@ -9,7 +9,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 class FakeRoot:
@@ -109,9 +109,14 @@ class GuiWorkerTests(unittest.TestCase):
         def build_widgets(app):
             app.status_var = Mock()
             app._table = FakeTable()
+            app._start_button = Mock()
+            app._stop_button = Mock()
+
+        def build_menubar(app):
+            app._menus = {"distro": Mock()}
 
         with (
-            patch.object(self.gui.WslViewApp, "_build_menubar"),
+            patch.object(self.gui.WslViewApp, "_build_menubar", build_menubar),
             patch.object(self.gui.WslViewApp, "_build_widgets", build_widgets),
         ):
             self.app = self.gui.WslViewApp()
@@ -294,17 +299,18 @@ class GuiWorkerTests(unittest.TestCase):
         self.assertEqual(find_disk.call_count, 2)
 
     def test_acoes_mostram_falha_e_atualizam_so_no_sucesso(self):
-        with patch("wsl_manager.subprocess.run", return_value=_listing("* Ubuntu Stopped 1")):
-            self.app.pump()
-            self.pump_until(lambda: self.app._results is None)
-
         handlers = (
-            (self.app._on_start, "-d"),
-            (self.app._on_stop, "--terminate"),
-            (self.app._on_shutdown_all, "--shutdown"),
+            (self.app._on_start, "-d", "Stopped"),
+            (self.app._on_stop, "--terminate", "Running"),
+            (self.app._on_shutdown_all, "--shutdown", "Stopped"),
         )
-        for handler, command in handlers:
+        for handler, command, state in handlers:
             with self.subTest(command=command):
+                with patch.object(self.gui, "list_distros", return_value=[
+                    self.gui.Distro("Ubuntu", state, "1", True),
+                ]), patch.object(self.gui, "get_os_pretty_name", return_value=None):
+                    self.app.refresh()
+                    self.pump_until(lambda: self.app._results is None)
                 self.app._table.selection_set("Ubuntu")
                 self.gui.messagebox.showerror.reset_mock()
                 with patch("wsl_manager.subprocess.run", return_value=CompletedProcess(command, 1, b"erro", b"")) as runner:
@@ -336,11 +342,44 @@ class GuiWorkerTests(unittest.TestCase):
                     self.app.pump()
                     ping.assert_called_once()
                     runner.assert_called_once()
+                    self.app._start_button.configure.assert_called_with(state="disabled")
+                    self.app._stop_button.configure.assert_called_with(state="disabled")
                     release.set()
                     self.pump_until(lambda: self.app._results is None)
                     self.assertEqual(runner.call_count, 2)
                 self.gui.messagebox.showerror.assert_not_called()
                 self.assertIn("Debian", self.app._table.rows)
+
+    def test_menu_e_botoes_respeitam_o_estado_da_distribuicao(self):
+        distros = [
+            self.gui.Distro("Ubuntu", "Stopped", "1", True),
+            self.gui.Distro("Debian", "Running", "1", False),
+            self.gui.Distro("Alpine", "Installing", "2", False),
+        ]
+        self.app._render_distros(distros)
+        menu = self.app._menus["distro"]
+
+        for name, start, stop in (
+            (None, "disabled", "disabled"),
+            ("Ubuntu", "normal", "disabled"),
+            ("Debian", "disabled", "normal"),
+            ("Alpine", "disabled", "disabled"),
+        ):
+            with self.subTest(name=name):
+                if name is not None:
+                    self.app._table.selection_set(name)
+                self.app._sync_action_controls()
+                self.app._start_button.configure.assert_called_with(state=start)
+                self.app._stop_button.configure.assert_called_with(state=stop)
+                self.assertEqual(menu.entryconfigure.call_args_list[-2:], [
+                    call("Iniciar", state=start),
+                    call("Parar", state=stop),
+                ])
+
+        with patch.object(self.app, "_submit") as submit:
+            self.app._on_start()
+            self.app._on_stop()
+            submit.assert_not_called()
 
 
 if __name__ == "__main__":

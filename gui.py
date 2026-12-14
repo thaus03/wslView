@@ -93,6 +93,7 @@ class WslViewApp(ctk.CTk):
         self.iconbitmap(str(ICON_PATH))
 
         self._has_snapshot = False
+        self._distros: dict[str, Distro] = {}
         self._menus: dict[str, tk.Menu] = {}
         self._results: ResultQueue | None = None
         self._poll_id: str | None = None
@@ -100,6 +101,7 @@ class WslViewApp(ctk.CTk):
 
         self._build_menubar()
         self._build_widgets()
+        self._sync_action_controls()
         self._initial_refresh_id: str | None = self.after_idle(self.refresh)
 
     def destroy(self) -> None:
@@ -154,6 +156,7 @@ class WslViewApp(ctk.CTk):
         )
         self._table.bind("<Up>", self._select_first_row)
         self._table.bind("<Down>", self._select_first_row)
+        self._table.bind("<<TreeviewSelect>>", self._sync_action_controls)
         scrollbar = ttk.Scrollbar(
             table_frame, orient="vertical", command=self._table.yview,
             style="WslView.Vertical.TScrollbar",
@@ -254,6 +257,7 @@ class WslViewApp(ctk.CTk):
             return
         results: ResultQueue = Queue()
         self._results = results
+        self._sync_action_controls()
         closed = self._closed
 
         def run() -> None:
@@ -275,6 +279,7 @@ class WslViewApp(ctk.CTk):
                 return
             if result is None:
                 self._results = None
+                self._sync_action_controls()
                 return
             if isinstance(result, list):
                 self._render_distros(result)
@@ -325,6 +330,7 @@ class WslViewApp(ctk.CTk):
         selected = self._selected_distro()
         self._table.delete(*self._table.get_children())
         self._has_snapshot = True
+        self._distros = {distro.name: distro for distro in distros}
         if not distros:
             self.status_var.set("Nenhuma distribuição WSL instalada.")
             return
@@ -353,21 +359,33 @@ class WslViewApp(ctk.CTk):
         selection = self._table.selection()
         return selection[0] if selection else None
 
-    def _on_start(self) -> None:
+    def _action_target(self, state: str) -> str | None:
         if self._closed.is_set() or self._results is not None:
-            return
+            return None
         name = self._selected_distro()
+        if name is not None and name in self._distros and self._distros[name].state == state:
+            return name
+        return None
+
+    def _sync_action_controls(self, _event: tk.Event | None = None) -> None:
+        distro_menu = self._menus["distro"]
+        for label, button, state in (
+            (START_LABEL, self._start_button, "Stopped"),
+            (STOP_LABEL, self._stop_button, "Running"),
+        ):
+            control_state = "normal" if self._action_target(state) is not None else "disabled"
+            button.configure(state=control_state)
+            distro_menu.entryconfigure(label, state=control_state)
+
+    def _on_start(self) -> None:
+        name = self._action_target("Stopped")
         if name is None:
-            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
             return
         self._submit(partial(self._run_action, partial(start_distro, name)))
 
     def _on_stop(self) -> None:
-        if self._closed.is_set() or self._results is not None:
-            return
-        name = self._selected_distro()
+        name = self._action_target("Running")
         if name is None:
-            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
             return
         self._submit(partial(self._run_action, partial(stop_distro, name)))
 
