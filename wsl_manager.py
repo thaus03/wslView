@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Mapping, Set
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -164,7 +164,7 @@ def get_os_pretty_name(name: str) -> str | None:
     return None
 
 
-def get_vhdx_paths(names: Set[str]) -> dict[str, Path]:
+def get_vhdx_paths(names: set[str]) -> dict[str, Path]:
     """Indexa os discos WSL2 solicitados em uma única leitura do registro."""
     paths: dict[str, Path] = {}
     if not names:
