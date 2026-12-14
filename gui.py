@@ -91,6 +91,7 @@ class WslViewApp(ctk.CTk):
         self.iconbitmap(str(ICON_PATH))
 
         self._selected_name: str | None = None
+        self._has_snapshot = False
         self._row_frames: dict[str, ctk.CTkFrame] = {}
         self._detail_labels: dict[str, tuple[ctk.CTkLabel, ctk.CTkLabel]] = {}
         self._menus: dict[str, tk.Menu] = {}
@@ -278,8 +279,8 @@ class WslViewApp(ctk.CTk):
             elif result.show_dialog:
                 messagebox.showerror(WINDOW_TITLE, result.message)
             else:
-                self._clear_rows()
-                self.status_var.set(result.message)
+                prefix = "Dados desatualizados. " if self._has_snapshot else ""
+                self.status_var.set(f"{prefix}{result.message}")
 
     def _clear_rows(self) -> None:
         for frame in self._row_frames.values():
@@ -324,13 +325,17 @@ class WslViewApp(ctk.CTk):
         return DistroDetails(distro.name, os_name, vhdx_size)
 
     def _render_distros(self, distros: list[Distro]) -> None:
+        selected = self._selected_name
         self._clear_rows()
+        self._has_snapshot = True
         if not distros:
             self.status_var.set("Nenhuma distro WSL instalada.")
             return
 
         for distro in distros:
             self._add_row(distro)
+        if selected is not None and selected in self._row_frames:
+            self._select(selected)
 
         self.status_var.set(f"{len(distros)} distro(s) encontrada(s).")
 
