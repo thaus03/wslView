@@ -13,12 +13,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'O empacotamento falhou.' }
 
     $dist = (Resolve-Path dist).Path
+    $appDir = Join-Path $dist 'wslView'
+    Copy-Item -LiteralPath LICENSE -Destination (Join-Path $appDir 'LICENSE')
     $zip = Join-Path $dist 'wslView-windows-x64.zip'
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
     if (Test-Path -LiteralPath "$zip.sha256") { Remove-Item -LiteralPath "$zip.sha256" }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
-        (Join-Path $dist 'wslView'), $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true
+        $appDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true
     )
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('wslview-smoke-' + [guid]::NewGuid())
@@ -27,6 +29,9 @@ try {
     New-Item -ItemType Directory -Path $workingDir -Force | Out-Null
     try {
         Expand-Archive -LiteralPath $zip -DestinationPath $package
+        if (-not (Test-Path -LiteralPath (Join-Path $package 'wslView/LICENSE') -PathType Leaf)) {
+            throw 'O ZIP não contém o arquivo wslView/LICENSE.'
+        }
         $exe = Join-Path $package 'wslView/wslView.exe'
         $report = Join-Path $workingDir 'wslview-smoke.txt'
         $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test', ('"' + $report + '"') -WorkingDirectory $workingDir -PassThru
