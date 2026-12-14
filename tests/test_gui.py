@@ -183,26 +183,26 @@ class GuiWorkerTests(unittest.TestCase):
 
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
-        help_menu = menubar.add_cascade.call_args.kwargs["menu"]
+        help_menu = self.app._help_menu
         self.assertEqual(menubar.add_cascade.call_args_list, [
             call(label="Distribuição", menu=self.app._distro_menu),
-            call(label="WSL", menu=self.app._wsl_menu),
             call(label="Ajuda", menu=help_menu),
         ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
-        help_menu.add_command.assert_called_once_with(
-            label="Tamanho do VHDX", command=self.app._show_vhdx_help,
-        )
-        help_menu.add_command.call_args.kwargs["command"]()
+        self.assertEqual(help_menu.add_command.call_args_list, [
+            call(label="Tamanho do VHDX", command=self.app._show_vhdx_help),
+            call(label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update),
+        ])
+        help_menu.add_command.call_args_list[0].kwargs["command"]()
         message = self.gui.messagebox.showinfo.call_args.args[1]
         self.assertIn("tamanho lógico do arquivo", message)
         self.assertIn("Não mostra o espaço usado dentro do Linux", message)
 
-    def test_menu_wsl_distingue_atualizado_erro_e_cancelamento_sem_instalar(self):
-        self.app._wsl_menu.add_command.assert_called_once_with(
+    def test_menu_ajuda_distingue_atualizado_erro_e_cancelamento_sem_instalar(self):
+        self.app._help_menu.add_command.assert_any_call(
             label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update,
         )
-        command = self.app._wsl_menu.add_command.call_args.kwargs["command"]
+        command = self.app._help_menu.add_command.call_args.kwargs["command"]
         result = self.gui.WslUpdateCheck
         self.gui.messagebox.askyesno.return_value = False
         with (
@@ -264,7 +264,7 @@ class GuiWorkerTests(unittest.TestCase):
                 self.app._refresh_button, self.app._start_button, self.app._stop_button, self.app._shutdown_button,
             ):
                 button.configure.assert_called_with(state="disabled")
-            self.app._wsl_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="disabled")
+            self.app._help_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="disabled")
             release.set()
             self.pump_until(lambda: self.app._results is None)
             update.assert_called_once()
@@ -273,7 +273,7 @@ class GuiWorkerTests(unittest.TestCase):
         self.assertNotEqual(threads, [self.main_thread])
         self.assertIn("Reinicie o Windows", self.gui.messagebox.showinfo.call_args.args[1])
         self.assertEqual(self.app._table.rows["Debian"]["state"], "Parada")
-        self.app._wsl_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="normal")
+        self.app._help_menu.entryconfigure.assert_called_with("Verificar atualizações do WSL", state="normal")
 
     def test_falha_na_instalacao_do_wsl_exibe_o_erro_e_atualiza_lista(self):
         result = self.gui.WslUpdateCheck("2.9.9.0", "3.0.5", True)

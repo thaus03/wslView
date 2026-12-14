@@ -39,7 +39,7 @@ refeita se essa condição mudar, se a listagem falhar ou após uma ação bem-s
 de iniciar ou parar a distribuição (ou de encerrar todas) no wslView.
 Não há consultas em segundo plano entre atualizações.
 
-Em **WSL → Verificar atualizações do WSL**, o aplicativo consulta a versão
+Em **Ajuda → Verificar atualizações do WSL**, o aplicativo consulta a versão
 estável publicada pela Microsoft no GitHub. Se houver uma versão mais recente,
 você pode confirmar a instalação pelo comando oficial `wsl --update`.
 O Windows pode solicitar permissão de administrador. Versões antigas do WSL
