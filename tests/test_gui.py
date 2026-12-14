@@ -9,7 +9,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 class FakeRoot:
@@ -46,6 +46,7 @@ class FakeTable:
     def __init__(self):
         self.rows = {}
         self.selected = ()
+        self.scroll = 0.0
         self.focus = Mock()
         self.see = Mock()
 
@@ -57,13 +58,30 @@ class FakeTable:
             del self.rows[item]
         self.selected = tuple(item for item in self.selected if item not in items)
 
-    def exists(self, item):
-        return item in self.rows
+    def insert(self, _parent, index, *, iid, values):
+        row = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+        items = list(self.rows.items())
+        items.insert(index, (iid, row))
+        self.rows = dict(items)
 
-    def insert(self, _parent, _index, *, iid, values):
-        self.rows[iid] = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+    def index(self, item):
+        return list(self.rows).index(item)
 
-    def set(self, item, column, value):
+    def move(self, item, _parent, index):
+        row = self.rows.pop(item)
+        items = list(self.rows.items())
+        items.insert(index, (item, row))
+        self.rows = dict(items)
+
+    def yview(self):
+        return self.scroll, 1.0
+
+    def yview_moveto(self, fraction):
+        self.scroll = fraction
+
+    def set(self, item, column, value=None):
+        if value is None:
+            return self.rows[item][column]
         self.rows[item][column] = value
 
     def selection(self):
@@ -163,8 +181,19 @@ class GuiWorkerTests(unittest.TestCase):
 
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
-        menubar.add_cascade.assert_called_once_with(label="Distribuição", menu=self.app._distro_menu)
+        help_menu = menubar.add_cascade.call_args.kwargs["menu"]
+        self.assertEqual(menubar.add_cascade.call_args_list, [
+            call(label="Distribuição", menu=self.app._distro_menu),
+            call(label="Ajuda", menu=help_menu),
+        ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
+        help_menu.add_command.assert_called_once_with(
+            label="Tamanho do VHDX", command=self.app._show_vhdx_help,
+        )
+        help_menu.add_command.call_args.kwargs["command"]()
+        message = self.gui.messagebox.showinfo.call_args.args[1]
+        self.assertIn("tamanho lógico do arquivo", message)
+        self.assertIn("Não mostra o espaço usado dentro do Linux", message)
 
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [
@@ -204,6 +233,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
             self.app._table.selection_set("Ubuntu")
+            self.app._table.focus("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
             self.assertEqual(self.app._selected_distro(), "Ubuntu")
@@ -213,6 +243,52 @@ class GuiWorkerTests(unittest.TestCase):
 
         self.assertIsNone(self.app._selected_distro())
         self.assertNotIn("Ubuntu", self.app._table.rows)
+
+    def test_refresh_aplica_diferencas_sem_recriar_linhas_nem_perder_rolagem(self):
+        table = self.app._table
+        distro = self.gui.Distro
+        initial = [
+            distro("Ubuntu", "Stopped", "1", True),
+            distro("Debian", "Stopped", "1", False),
+            distro("Alpine", "Stopped", "1", False),
+            distro("Arch", "Stopped", "1", False),
+        ]
+        self.app._render_distros(initial)
+        debian = table.rows["Debian"]
+        table.selection_set("Debian")
+        table.yview_moveto(0.25)
+        details = self.gui.DistroDetails("Debian", None, None)
+
+        with (
+            patch.object(table, "insert", wraps=table.insert) as insert,
+            patch.object(table, "delete", wraps=table.delete) as delete,
+            patch.object(table, "move", wraps=table.move) as move,
+            patch.object(table, "set", wraps=table.set) as set_cell,
+        ):
+            self.app._render_distros(list(initial))
+            self.app._set_details(details)
+            insert.assert_not_called()
+            delete.assert_not_called()
+            move.assert_not_called()
+            self.assertEqual(set_cell.call_args_list, [call("Debian", "os"), call("Debian", "vhdx")])
+            self.assertEqual(table.yview()[0], 0.25)
+
+            self.app._render_distros([
+                initial[2],
+                distro("Fedora", "Stopped", "1", False),
+                distro("Debian", "Running", "2", True),
+                initial[3],
+            ])
+            insert.assert_called_once()
+            delete.assert_called_once_with("Ubuntu")
+
+        self.assertEqual(table.get_children(), ("Alpine", "Fedora", "Debian", "Arch"))
+        self.assertIs(table.rows["Debian"], debian)
+        self.assertEqual(debian["distro"], "Debian *")
+        self.assertEqual(debian["state"], "Em execução")
+        self.assertEqual(debian["version"], "2")
+        self.assertEqual(table.yview()[0], 0.5)
+        self.assertEqual(table.selection(), ("Debian",))
 
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()
@@ -272,8 +348,25 @@ class GuiWorkerTests(unittest.TestCase):
             self.assertNotIn("Antiga", self.app._table.rows)
             release_listing.set()
             self.pump_until(lambda: self.app._results is None)
-            self.assertEqual(runner.call_count, 4)
+            self.assertEqual(runner.call_count, 3)
             self.assertEqual(self.app.callbacks, {})
+
+    def test_refresh_reutiliza_so_ate_mudanca_de_estado(self):
+        listing = [
+            _listing("* Ubuntu Running 1"),
+            _listing("* Ubuntu Running 1"),
+            _listing("* Ubuntu Stopped 1"),
+            _listing("* Ubuntu Running 1"),
+        ]
+        with (
+            patch("wsl_manager.subprocess.run", side_effect=listing),
+            patch.object(self.gui, "get_os_pretty_name", side_effect=["Ubuntu antigo", "Ubuntu novo"]) as get_os,
+        ):
+            for pretty_name, calls in (("Ubuntu antigo", 1), ("Ubuntu antigo", 1), ("—", 1), ("Ubuntu novo", 2)):
+                self.app.refresh()
+                self.pump_until(lambda: self.app._results is None)
+                self.assertEqual(self.app._table.rows["Ubuntu"]["os"], pretty_name)
+                self.assertEqual(get_os.call_args_list, [call("Ubuntu")] * calls)
 
     def test_ignora_resultado_do_worker_depois_de_fechar(self):
         started = Event()
@@ -310,18 +403,50 @@ class GuiWorkerTests(unittest.TestCase):
         inaccessible_disk.stat.side_effect = PermissionError("acesso negado")
         with (
             patch("wsl_manager.subprocess.run", side_effect=responses) as runner,
-            patch("wsl_manager._find_vhdx_path", side_effect=[disk, inaccessible_disk]) as find_disk,
+            patch.object(self.gui, "get_vhdx_paths", return_value={"Ubuntu": disk, "Debian": inaccessible_disk}) as paths,
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
         rows = self.app._table.rows
         self.assertEqual(list(rows), ["Ubuntu", "Debian", "Alpine"])
         self.assertEqual(rows["Ubuntu"]["os"], "—")
-        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KB")
+        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KiB")
         self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
         self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)
-        self.assertEqual(find_disk.call_count, 2)
+        paths.assert_called_once_with({"Ubuntu", "Debian"})
+        disk.stat.assert_called_once()
+        inaccessible_disk.stat.assert_called_once()
+
+    def test_refresh_enumera_registro_uma_vez_e_ignora_disco_wsl1(self):
+        winreg = MagicMock()
+        root = object()
+        entries = {"Alpine": object(), "Ubuntu": object(), "Debian": object()}
+        names = {key: name for name, key in entries.items()}
+        winreg.OpenKey.side_effect = lambda key, name: MagicMock(
+            __enter__=Mock(return_value=root if key is winreg.HKEY_CURRENT_USER else entries[name]),
+        )
+        winreg.EnumKey.side_effect = lambda _, index: tuple(entries)[index]
+        winreg.QueryValueEx.side_effect = lambda key, field: (
+            names[key] if field == "DistributionName" else "discos", 1,
+        )
+        listing = _listing("* Ubuntu Stopped 2", "Debian Stopped 2", "Alpine Stopped 1")
+
+        with (
+            patch.dict(sys.modules, {"winreg": winreg}),
+            patch("wsl_manager.subprocess.run", return_value=listing),
+            patch("wsl_manager.Path.stat", return_value=SimpleNamespace(st_size=2048)) as stat,
+        ):
+            for _ in range(2):
+                self.app.refresh()
+                self.pump_until(lambda: self.app._results is None)
+
+        self.assertEqual(winreg.EnumKey.call_args_list, [call(root, i) for _ in range(2) for i in range(3)])
+        self.assertEqual(sum(c.args[0] is winreg.HKEY_CURRENT_USER for c in winreg.OpenKey.call_args_list), 2)
+        self.assertEqual(stat.call_count, 4)
+        winreg.QueryValueEx.assert_any_call(entries["Alpine"], "DistributionName")
+        self.assertNotIn(call(entries["Alpine"], "BasePath"), winreg.QueryValueEx.call_args_list)
+        self.assertEqual(self.app._table.rows["Alpine"]["vhdx"], "—")
 
     def test_acoes_mostram_falha_e_atualizam_so_no_sucesso(self):
         handlers = (

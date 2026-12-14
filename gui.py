@@ -21,6 +21,7 @@ from wsl_manager import (
     WslNotFoundError,
     format_size,
     get_os_pretty_name,
+    get_vhdx_paths,
     get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
@@ -35,6 +36,7 @@ REFRESH_LABEL = "Atualizar"
 START_LABEL = "Iniciar"
 STOP_LABEL = "Parar"
 SHUTDOWN_LABEL = "Encerrar todas..."
+VHDX_HELP_LABEL = "Tamanho do VHDX"
 DISTRO_STATE_LABELS = {
     "Running": "Em execução",
     "Stopped": "Parada",
@@ -75,7 +77,7 @@ COLUMN_SPECS: tuple[ColumnSpec, ...] = (
     ColumnSpec("state", "Status", 125),
     ColumnSpec("version", "WSL", 50),
     ColumnSpec("os", "S.O.", 190, stretch=True),
-    ColumnSpec("vhdx", "VHDX", 90),
+    ColumnSpec("vhdx", "VHDX no Windows", 148),
 )
 
 ctk.set_appearance_mode("System")
@@ -94,6 +96,7 @@ class WslViewApp(ctk.CTk):
 
         self._has_snapshot = False
         self._distros: dict[str, Distro] = {}
+        self._os_names: dict[tuple[str, str], str] = {}
         self._results: ResultQueue | None = None
         self._poll_id: str | None = None
         self._closed = Event()
@@ -123,8 +126,20 @@ class WslViewApp(ctk.CTk):
         distro_menu.add_command(label=SHUTDOWN_LABEL, command=self._on_shutdown_all)
         menubar.add_cascade(label="Distribuição", menu=distro_menu)
 
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label=VHDX_HELP_LABEL, command=self._show_vhdx_help)
+        menubar.add_cascade(label="Ajuda", menu=help_menu)
+
         self.config(menu=menubar)
         self._distro_menu = distro_menu
+
+    def _show_vhdx_help(self) -> None:
+        messagebox.showinfo(
+            VHDX_HELP_LABEL,
+            "A coluna VHDX no Windows mostra o tamanho lógico do arquivo de disco da distribuição WSL2. "
+            "Não mostra o espaço usado dentro do Linux nem o espaço fisicamente ocupado no disco do Windows.",
+            parent=self,
+        )
 
     def _build_widgets(self) -> None:
         self._style = ttk.Style(self)
@@ -293,69 +308,105 @@ class WslViewApp(ctk.CTk):
                 prefix = "Dados desatualizados. " if self._has_snapshot else ""
                 self.status_var.set(f"{prefix}{result.message}")
 
-    @staticmethod
-    def _load_distros(results: ResultQueue, closed: Event) -> None:
+    def _load_distros(self, results: ResultQueue, closed: Event) -> None:
         if closed.is_set():
             return
         try:
             distros = list_distros()
         except WslNotFoundError:
+            self._os_names.clear()
             results.put(OperationError("wsl.exe não encontrado. O WSL está instalado?"))
             return
         except WslError as exc:
+            self._os_names.clear()
             results.put(OperationError(str(exc)))
             return
 
         results.put(distros)
+        if closed.is_set():
+            return
+        running = {(distro.name, distro.version) for distro in distros if distro.state == "Running"}
+        self._os_names = {key: value for key, value in self._os_names.items() if key in running}
+        paths = get_vhdx_paths({distro.name for distro in distros if distro.version == "2"})
         for distro in distros:
             if closed.is_set():
                 return
-            results.put(WslViewApp._load_details(distro))
+            results.put(self._load_details(distro, paths))
 
-    @staticmethod
-    def _load_details(distro: Distro) -> DistroDetails:
+    def _load_details(self, distro: Distro, paths: dict[str, Path]) -> DistroDetails:
         os_name = None
         vhdx_size = None
         if distro.state == "Running":
-            try:
-                os_name = get_os_pretty_name(distro.name)
-            except (WslError, OSError):
-                pass
+            key = (distro.name, distro.version)
+            os_name = self._os_names.get(key)
+            if os_name is None:
+                try:
+                    os_name = get_os_pretty_name(distro.name)
+                except (WslError, OSError):
+                    pass
+                if os_name:
+                    self._os_names[key] = os_name
         if distro.version == "2":
             try:
-                vhdx_size = get_vhdx_size_bytes(distro.name)
+                vhdx_size = get_vhdx_size_bytes(distro.name, paths)
             except (WslError, OSError):
                 pass
         return DistroDetails(distro.name, os_name, vhdx_size)
 
     def _render_distros(self, distros: list[Distro]) -> None:
-        selected = self._selected_distro()
-        self._table.delete(*self._table.get_children())
+        previous = self._distros
         self._has_snapshot = True
         self._distros = {distro.name: distro for distro in distros}
+        previous_order = list(previous)
+        order_changed = previous_order != list(self._distros)
+        top = None
+        if order_changed and previous:
+            first, _ = self._table.yview()
+            top = previous_order[round(first * len(previous))]
+
+        removed = previous.keys() - self._distros.keys()
+        if removed:
+            self._table.delete(*removed)
+        for index, (name, distro) in enumerate(self._distros.items()):
+            old = previous.get(name)
+            if old is None:
+                self._table.insert("", index, iid=name, values=(*self._row_values(distro), "—", "—"))
+                continue
+            if old != distro:
+                for spec, before, after in zip(
+                    COLUMN_SPECS[:3], self._row_values(old), self._row_values(distro), strict=True,
+                ):
+                    if before != after:
+                        self._table.set(name, spec.id, after)
+                if distro.state != "Running" or old.version != distro.version:
+                    self._set_detail_cell(name, "os", "—")
+                if old.version != distro.version:
+                    self._set_detail_cell(name, "vhdx", "—")
+            if order_changed and self._table.index(name) != index:
+                self._table.move(name, "", index)
+
+        if top is not None and top in self._distros:
+            self._table.yview_moveto(self._table.index(top) / len(self._distros))
         if not distros:
             self.status_var.set("Nenhuma distribuição WSL instalada.")
             return
-
-        for distro in distros:
-            self._add_row(distro)
-        if selected is not None and self._table.exists(selected):
-            self._table.selection_set(selected)
-            self._table.focus(selected)
-            self._table.see(selected)
-
         status = "1 distribuição encontrada." if len(distros) == 1 else f"{len(distros)} distribuições encontradas."
         self.status_var.set(status)
 
-    def _add_row(self, distro: Distro) -> None:
+    @staticmethod
+    def _row_values(distro: Distro) -> tuple[str, str, str]:
         label = f"{distro.name} *" if distro.is_default else distro.name
         state = DISTRO_STATE_LABELS.get(distro.state, f"Desconhecido ({distro.state})")
-        self._table.insert("", "end", iid=distro.name, values=(label, state, distro.version, "—", "—"))
+        return label, state, distro.version
 
     def _set_details(self, details: DistroDetails) -> None:
-        self._table.set(details.name, "os", details.os_name or "—")
+        self._set_detail_cell(details.name, "os", details.os_name or "—")
         size = format_size(details.vhdx_size) if details.vhdx_size is not None else "—"
-        self._table.set(details.name, "vhdx", size)
+        self._set_detail_cell(details.name, "vhdx", size)
+
+    def _set_detail_cell(self, name: str, column: str, value: str) -> None:
+        if self._table.set(name, column) != value:
+            self._table.set(name, column, value)
 
     def _selected_distro(self) -> str | None:
         selection = self._table.selection()
@@ -382,7 +433,7 @@ class WslViewApp(ctk.CTk):
         name = self._action_target("Stopped")
         if name is None:
             return
-        self._submit(partial(self._run_action, partial(start_distro, name)))
+        self._submit(partial(self._run_action, partial(start_distro, name), name))
 
     def _on_stop(self) -> None:
         name = self._action_target("Running")
@@ -396,7 +447,7 @@ class WslViewApp(ctk.CTk):
             parent=self,
         ):
             return
-        self._submit(partial(self._run_action, partial(stop_distro, name)))
+        self._submit(partial(self._run_action, partial(stop_distro, name), name))
 
     def _on_shutdown_all(self) -> None:
         if self._closed.is_set() or self._results is not None:
@@ -407,13 +458,18 @@ class WslViewApp(ctk.CTk):
             icon="warning",
         ):
             return
-        self._submit(partial(self._run_action, shutdown_all))
+        self._submit(partial(self._run_action, shutdown_all, None))
 
-    @staticmethod
-    def _run_action(action: Callable[[], None], results: ResultQueue, closed: Event) -> None:
+    def _run_action(
+        self, action: Callable[[], None], name: str | None, results: ResultQueue, closed: Event,
+    ) -> None:
         try:
             action()
         except WslError as exc:
             results.put(OperationError(str(exc), show_dialog=True))
             return
-        WslViewApp._load_distros(results, closed)
+        if name is None:
+            self._os_names.clear()
+        else:
+            self._os_names = {key: value for key, value in self._os_names.items() if key[0] != name}
+        self._load_distros(results, closed)
