@@ -1,10 +1,12 @@
 """Funções de baixo nível para interagir com o WSL via wsl.exe."""
 from __future__ import annotations
 
+import ctypes
 import json
 import re
 import subprocess
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
@@ -35,39 +37,89 @@ class WslUpdateCheck:
 class WslError(RuntimeError):
     """Classe base para erros ao interagir com o wsl.exe."""
 
+    category = "Falha do WSL"
+
 
 class WslNotFoundError(WslError):
     """Levantado quando wsl.exe não está disponível no sistema."""
+
+    category = "Executável ausente"
+
+
+class WslAccessError(WslError):
+    category = "Falha de acesso"
+
+    def __init__(self, message: str, cause: OSError | None = None) -> None:
+        super().__init__(message)
+        self.code = getattr(cause, "winerror", None) or (cause.errno if cause else None)
+        self.detail = str(cause) if cause else ""
 
 
 class WslCommandError(WslError):
     """Levantado quando wsl.exe roda mas retorna um erro (returncode != 0)."""
 
-    def __init__(self, message: str, returncode: int, stderr: str) -> None:
+    category = "Erro do comando"
+
+    def __init__(self, message: str, returncode: int, stderr: str, detail: str = "") -> None:
         super().__init__(message)
         self.returncode = returncode
         self.stderr = stderr
+        self.detail = detail or stderr
 
 
 class WslTimeoutError(WslError):
     """Levantado quando wsl.exe não responde dentro do tempo limite."""
 
+    category = "Tempo limite"
+
+
+def _system_windows_directory() -> Path:
+    if sys.platform != "win32":
+        raise FileNotFoundError
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(buffer, len(buffer))
+    if not 0 < length < len(buffer):
+        raise ctypes.WinError()
+    return Path(buffer.value)
+
+
+def _resolve_wsl_executable() -> Path:
+    windows = _system_windows_directory()
+    sysnative = windows / "Sysnative"
+    if sys.maxsize <= 2**32 and sysnative.is_dir():
+        return sysnative / WSL_EXE
+    return windows / "System32" / WSL_EXE
+
+
+def _access_error(resource: str, exc: OSError) -> WslAccessError:
+    if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 740):
+        message = f"Acesso negado: {resource}. Verifique as permissões e tente novamente."
+    else:
+        message = f"Falha ao acessar: {resource}. Tente novamente."
+    return WslAccessError(message, exc)
+
 
 def _run_wsl(args: list[str], timeout: float | None = 15) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
-            [WSL_EXE, *args],
+            [str(_resolve_wsl_executable()), *args],
             capture_output=True,
             check=False,
             creationflags=CREATE_NO_WINDOW,
             timeout=timeout,
         )
     except FileNotFoundError as exc:
-        raise WslNotFoundError("wsl.exe não encontrado neste sistema") from exc
+        raise WslNotFoundError("wsl.exe não encontrado. Verifique se o WSL está instalado no Windows.") from exc
     except subprocess.TimeoutExpired as exc:
-        raise WslTimeoutError(
-            f"wsl.exe não respondeu a tempo (comando: {' '.join(args)})"
-        ) from exc
+        raise WslTimeoutError("O WSL não respondeu a tempo. Tente novamente.") from exc
+    except OSError as exc:
+        if args == ["--update"] and (
+            isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 740)
+        ):
+            raise WslAccessError(
+                "A atualização requer permissão. Abra o wslView como administrador e tente novamente.", exc,
+            ) from exc
+        raise _access_error("wsl.exe", exc) from exc
 
 
 def _decode_console_table(raw: bytes) -> str:
@@ -127,9 +179,10 @@ def list_distros() -> list[Distro]:
         stderr_text = _decode_console_table(result.stderr).strip()
         detail = stderr_text or _decode_console_table(result.stdout).strip()
         raise WslCommandError(
-            detail or "wsl.exe retornou um erro ao listar as distros.",
+            f"Falha ao listar as distribuições WSL (código {result.returncode}).",
             result.returncode,
             stderr_text,
+            detail,
         )
     return _parse_distro_list(_decode_console_table(result.stdout))
 
@@ -141,19 +194,17 @@ def _run_action(args: list[str], operation: str) -> None:
     stderr = _decode_console_table(result.stderr).strip()
     detail = stderr or _decode_console_table(result.stdout).strip()
     message = f"Falha ao {operation} (código {result.returncode})."
-    if detail:
-        message = f"{message}\n{detail}"
-    raise WslCommandError(message, result.returncode, stderr)
+    raise WslCommandError(message, result.returncode, stderr, detail)
 
 
 def start_distro(name: str) -> None:
     """Inicia (ou 'acorda') a distro informada."""
-    _run_action(["-d", name, "-e", "true"], f"iniciar {name}")
+    _run_action(["-d", name, "-e", "true"], "iniciar a distribuição")
 
 
 def stop_distro(name: str) -> None:
     """Termina a distro informada."""
-    _run_action(["--terminate", name], f"parar {name}")
+    _run_action(["--terminate", name], "parar a distribuição")
 
 
 def shutdown_all() -> None:
@@ -162,10 +213,7 @@ def shutdown_all() -> None:
 
 
 def _installed_wsl_version() -> str:
-    try:
-        result = _run_wsl(["--version"])
-    except OSError as exc:
-        raise WslError(f"Não foi possível consultar a versão do WSL: {exc}") from exc
+    result = _run_wsl(["--version"])
     stdout = _decode_console_table(result.stdout).strip()
     first_line = stdout.partition("\n")[0].rstrip()
     match = re.fullmatch(r"[^:：]+[:：]\s*([0-9]{1,10}(?:\.[0-9]{1,10}){2,3})", first_line)
@@ -174,10 +222,12 @@ def _installed_wsl_version() -> str:
     if result.returncode != 0:
         detail = _decode_console_table(result.stderr).strip() or stdout
         if "--version" not in detail:
-            first_detail = detail.splitlines()[0] if detail else ""
-            raise WslError(
+            raise WslCommandError(
                 f"Não foi possível consultar a versão do WSL (código {result.returncode}). "
-                f"Versões antigas integradas ao Windows podem não oferecer wsl --version.\n{first_detail}".rstrip()
+                "Versões antigas integradas ao Windows podem não oferecer wsl --version.",
+                result.returncode,
+                _decode_console_table(result.stderr).strip(),
+                detail,
             )
     raise WslError(
         "O WSL não informou a versão do pacote. Versões antigas integradas ao Windows "
@@ -222,12 +272,7 @@ def check_wsl_update() -> WslUpdateCheck:
 
 def update_wsl() -> bool:
     """Executa o atualizador oficial; retorna se o comando pediu reinicialização."""
-    try:
-        result = _run_wsl(["--update"], timeout=None)
-    except OSError as exc:
-        if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 740:
-            raise WslError("A atualização requer permissão. Abra o wslView como administrador e tente novamente.") from exc
-        raise WslError(f"Não foi possível iniciar a atualização do WSL: {exc}") from exc
+    result = _run_wsl(["--update"], timeout=None)
     code = result.returncode & 0xFFFFFFFF
     if code == 0:
         return False
@@ -248,9 +293,7 @@ def update_wsl() -> bool:
         r"\b(?:ERROR_CANCELLED|ERROR_INSTALL_USEREXIT|0x800704C7|0x80070642)\b", output, re.IGNORECASE,
     ):
         message = "A instalação da atualização do WSL foi cancelada."
-    if detail:
-        message = f"{message}\n{detail[-1200:]}"
-    raise WslCommandError(message, result.returncode, stderr)
+    raise WslCommandError(message, result.returncode, stderr, detail)
 
 
 def get_os_pretty_name(name: str) -> str | None:
@@ -269,16 +312,33 @@ def get_os_pretty_name(name: str) -> str | None:
     return None
 
 
-def get_vhdx_paths(names: set[str]) -> dict[str, Path]:
+def get_vhdx_paths(
+    names: set[str], *, report_error: Callable[[WslAccessError], None] | None = None,
+) -> dict[str, Path]:
     """Indexa os discos WSL2 solicitados em uma única leitura do registro."""
     paths: dict[str, Path] = {}
     if not names:
         return paths
-    import winreg  # import local: mantém o módulo importável fora do Windows
+    def report(exc: OSError) -> None:
+        error = _access_error("o registro do WSL", exc)
+        if report_error is None:
+            raise error from exc
+        report_error(error)
+
+    try:
+        import winreg  # import local: mantém o módulo importável fora do Windows
+    except ImportError:
+        if report_error is None:
+            raise WslAccessError("O registro do WSL só está disponível no Windows.") from None
+        report_error(WslAccessError("O registro do WSL só está disponível no Windows."))
+        return paths
 
     try:
         lxss_key_cm = winreg.OpenKey(winreg.HKEY_CURRENT_USER, LXSS_REGISTRY_PATH)
-    except OSError:
+    except FileNotFoundError:
+        return paths
+    except OSError as exc:
+        report(exc)
         return paths
 
     with lxss_key_cm as lxss_key:
@@ -286,7 +346,9 @@ def get_vhdx_paths(names: set[str]) -> dict[str, Path]:
         while True:
             try:
                 subkey_name = winreg.EnumKey(lxss_key, index)
-            except OSError:
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 259:
+                    report(exc)
                 break
             index += 1
             try:
@@ -299,7 +361,10 @@ def get_vhdx_paths(names: set[str]) -> dict[str, Path]:
                         filename, _ = winreg.QueryValueEx(subkey, "VhdFileName")
                     except FileNotFoundError:
                         filename = "ext4.vhdx"
-            except OSError:
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                report(exc)
                 continue
             paths[distro_name] = Path(base_path) / filename
             if len(paths) == len(names):
@@ -319,8 +384,10 @@ def get_vhdx_size_bytes(name: str, paths: Mapping[str, Path] | None = None) -> i
         return None
     try:
         return vhdx_path.stat().st_size
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise _access_error("o arquivo VHDX", exc) from exc
 
 
 def format_size(size_bytes: int) -> str:

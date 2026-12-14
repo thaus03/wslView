@@ -21,6 +21,8 @@ class FakeRoot:
         self.iconbitmap = Mock()
         self.config = Mock()
         self.tk = Mock()
+        self.clipboard_clear = Mock()
+        self.clipboard_append = Mock()
 
     def after(self, _delay, callback, *args):
         callback_id = object()
@@ -128,6 +130,9 @@ def _listing(*rows):
 
 class GuiWorkerTests(unittest.TestCase):
     def setUp(self):
+        resolver = patch("wsl_manager._resolve_wsl_executable", return_value=Path("/Windows/System32/wsl.exe"))
+        resolver.start()
+        self.addCleanup(resolver.stop)
         self.gui = _load_gui()
         self.main_thread = get_ident()
         def build_widgets(app):
@@ -191,9 +196,10 @@ class GuiWorkerTests(unittest.TestCase):
             call(label="Ajuda", menu=help_menu),
         ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
-        self.assertEqual(help_menu.method_calls[:4], [
+        self.assertEqual(help_menu.method_calls[:5], [
             call.add_command(label="Tamanho do VHDX", command=self.app._show_vhdx_help),
             call.add_command(label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update),
+            call.add_command(label="Copiar diagnóstico", command=self.app._copy_diagnostic, state="disabled"),
             call.add_separator(),
             call.add_command(label="Sobre o wslView", command=self.app._show_about),
         ])
@@ -530,9 +536,34 @@ class GuiWorkerTests(unittest.TestCase):
         self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
         self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)
-        paths.assert_called_once_with({"Ubuntu", "Debian"})
+        paths.assert_called_once_with({"Ubuntu", "Debian"}, report_error=unittest.mock.ANY)
         disk.stat.assert_called_once()
         inaccessible_disk.stat.assert_called_once()
+        self.assertIn("Verifique as permissões", self.app.status_var.set.call_args.args[0])
+        self.assertNotIn("Dados desatualizados", self.app.status_var.set.call_args.args[0])
+
+    def test_diagnostico_do_registro_so_e_copiado_por_solicitacao(self):
+        winreg = MagicMock()
+        winreg.OpenKey.side_effect = PermissionError(13, "negado", "/privado")
+        with (
+            patch.dict(sys.modules, {"winreg": winreg}),
+            patch("wsl_manager.subprocess.run", return_value=_listing("* Ubuntu Stopped 2")),
+        ):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+
+        self.assertEqual(self.app._table.rows["Ubuntu"]["vhdx"], "—")
+        status = self.app.status_var.set.call_args.args[0]
+        self.assertIn("Verifique as permissões", status)
+        self.assertNotIn("/privado", status)
+        self.app.clipboard_append.assert_not_called()
+        self.app._help_menu.entryconfigure.assert_any_call("Copiar diagnóstico", state="normal")
+        self.app._help_menu.add_command.call_args_list[2].kwargs["command"]()
+        self.app.clipboard_clear.assert_called_once()
+        self.app.clipboard_append.assert_called_once()
+        diagnostic = self.app.clipboard_append.call_args.args[0]
+        for part in ("Operação: Consultar registro", "Categoria: Falha de acesso", "Código: 13", "/privado"):
+            self.assertIn(part, diagnostic)
 
     def test_refresh_enumera_registro_uma_vez_e_ignora_disco_wsl1(self):
         winreg = MagicMock()
@@ -585,7 +616,8 @@ class GuiWorkerTests(unittest.TestCase):
                 self.assertEqual(runner.call_args.args[0][1], command)
                 runner.assert_called_once()
                 self.gui.messagebox.showerror.assert_called_once()
-                self.assertIn("erro", self.gui.messagebox.showerror.call_args.args[1])
+                self.assertIn("código 1", self.gui.messagebox.showerror.call_args.args[1])
+                self.assertEqual(self.app._last_error.detail, "erro")
 
                 started = Event()
                 release = Event()
