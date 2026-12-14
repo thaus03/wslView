@@ -108,3 +108,7 @@ python -m unittest discover -s tests -v
 ruff check .
 mypy --platform win32 main.py gui.py controller.py theme.py wsl_manager.py
 ```
+
+## Licença
+
+O wslView é distribuído sob a [Licença MIT](LICENSE).
