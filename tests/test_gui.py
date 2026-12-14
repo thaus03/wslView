@@ -46,6 +46,7 @@ class FakeTable:
     def __init__(self):
         self.rows = {}
         self.selected = ()
+        self.scroll = 0.0
         self.focus = Mock()
         self.see = Mock()
 
@@ -57,13 +58,30 @@ class FakeTable:
             del self.rows[item]
         self.selected = tuple(item for item in self.selected if item not in items)
 
-    def exists(self, item):
-        return item in self.rows
+    def insert(self, _parent, index, *, iid, values):
+        row = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+        items = list(self.rows.items())
+        items.insert(index, (iid, row))
+        self.rows = dict(items)
 
-    def insert(self, _parent, _index, *, iid, values):
-        self.rows[iid] = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+    def index(self, item):
+        return list(self.rows).index(item)
 
-    def set(self, item, column, value):
+    def move(self, item, _parent, index):
+        row = self.rows.pop(item)
+        items = list(self.rows.items())
+        items.insert(index, (item, row))
+        self.rows = dict(items)
+
+    def yview(self):
+        return self.scroll, 1.0
+
+    def yview_moveto(self, fraction):
+        self.scroll = fraction
+
+    def set(self, item, column, value=None):
+        if value is None:
+            return self.rows[item][column]
         self.rows[item][column] = value
 
     def selection(self):
@@ -204,6 +222,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
             self.app._table.selection_set("Ubuntu")
+            self.app._table.focus("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
             self.assertEqual(self.app._selected_distro(), "Ubuntu")
@@ -213,6 +232,52 @@ class GuiWorkerTests(unittest.TestCase):
 
         self.assertIsNone(self.app._selected_distro())
         self.assertNotIn("Ubuntu", self.app._table.rows)
+
+    def test_refresh_aplica_diferencas_sem_recriar_linhas_nem_perder_rolagem(self):
+        table = self.app._table
+        distro = self.gui.Distro
+        initial = [
+            distro("Ubuntu", "Stopped", "1", True),
+            distro("Debian", "Stopped", "1", False),
+            distro("Alpine", "Stopped", "1", False),
+            distro("Arch", "Stopped", "1", False),
+        ]
+        self.app._render_distros(initial)
+        debian = table.rows["Debian"]
+        table.selection_set("Debian")
+        table.yview_moveto(0.25)
+        details = self.gui.DistroDetails("Debian", None, None)
+
+        with (
+            patch.object(table, "insert", wraps=table.insert) as insert,
+            patch.object(table, "delete", wraps=table.delete) as delete,
+            patch.object(table, "move", wraps=table.move) as move,
+            patch.object(table, "set", wraps=table.set) as set_cell,
+        ):
+            self.app._render_distros(list(initial))
+            self.app._set_details(details)
+            insert.assert_not_called()
+            delete.assert_not_called()
+            move.assert_not_called()
+            self.assertEqual(set_cell.call_args_list, [call("Debian", "os"), call("Debian", "vhdx")])
+            self.assertEqual(table.yview()[0], 0.25)
+
+            self.app._render_distros([
+                initial[2],
+                distro("Fedora", "Stopped", "1", False),
+                distro("Debian", "Running", "2", True),
+                initial[3],
+            ])
+            insert.assert_called_once()
+            delete.assert_called_once_with("Ubuntu")
+
+        self.assertEqual(table.get_children(), ("Alpine", "Fedora", "Debian", "Arch"))
+        self.assertIs(table.rows["Debian"], debian)
+        self.assertEqual(debian["distro"], "Debian *")
+        self.assertEqual(debian["state"], "Em execução")
+        self.assertEqual(debian["version"], "2")
+        self.assertEqual(table.yview()[0], 0.5)
+        self.assertEqual(table.selection(), ("Debian",))
 
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()

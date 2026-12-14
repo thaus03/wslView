@@ -341,33 +341,59 @@ class WslViewApp(ctk.CTk):
         return DistroDetails(distro.name, os_name, vhdx_size)
 
     def _render_distros(self, distros: list[Distro]) -> None:
-        selected = self._selected_distro()
-        self._table.delete(*self._table.get_children())
+        previous = self._distros
         self._has_snapshot = True
         self._distros = {distro.name: distro for distro in distros}
+        previous_order = list(previous)
+        order_changed = previous_order != list(self._distros)
+        top = None
+        if order_changed and previous:
+            first, _ = self._table.yview()
+            top = previous_order[round(first * len(previous))]
+
+        removed = previous.keys() - self._distros.keys()
+        if removed:
+            self._table.delete(*removed)
+        for index, (name, distro) in enumerate(self._distros.items()):
+            old = previous.get(name)
+            if old is None:
+                self._table.insert("", index, iid=name, values=(*self._row_values(distro), "—", "—"))
+                continue
+            if old != distro:
+                for spec, before, after in zip(
+                    COLUMN_SPECS[:3], self._row_values(old), self._row_values(distro), strict=True,
+                ):
+                    if before != after:
+                        self._table.set(name, spec.id, after)
+                if distro.state != "Running" or old.version != distro.version:
+                    self._set_detail_cell(name, "os", "—")
+                if old.version != distro.version:
+                    self._set_detail_cell(name, "vhdx", "—")
+            if order_changed and self._table.index(name) != index:
+                self._table.move(name, "", index)
+
+        if top is not None and top in self._distros:
+            self._table.yview_moveto(self._table.index(top) / len(self._distros))
         if not distros:
             self.status_var.set("Nenhuma distribuição WSL instalada.")
             return
-
-        for distro in distros:
-            self._add_row(distro)
-        if selected is not None and self._table.exists(selected):
-            self._table.selection_set(selected)
-            self._table.focus(selected)
-            self._table.see(selected)
-
         status = "1 distribuição encontrada." if len(distros) == 1 else f"{len(distros)} distribuições encontradas."
         self.status_var.set(status)
 
-    def _add_row(self, distro: Distro) -> None:
+    @staticmethod
+    def _row_values(distro: Distro) -> tuple[str, str, str]:
         label = f"{distro.name} *" if distro.is_default else distro.name
         state = DISTRO_STATE_LABELS.get(distro.state, f"Desconhecido ({distro.state})")
-        self._table.insert("", "end", iid=distro.name, values=(label, state, distro.version, "—", "—"))
+        return label, state, distro.version
 
     def _set_details(self, details: DistroDetails) -> None:
-        self._table.set(details.name, "os", details.os_name or "—")
+        self._set_detail_cell(details.name, "os", details.os_name or "—")
         size = format_size(details.vhdx_size) if details.vhdx_size is not None else "—"
-        self._table.set(details.name, "vhdx", size)
+        self._set_detail_cell(details.name, "vhdx", size)
+
+    def _set_detail_cell(self, name: str, column: str, value: str) -> None:
+        if self._table.set(name, column) != value:
+            self._table.set(name, column, value)
 
     def _selected_distro(self) -> str | None:
         selection = self._table.selection()
