@@ -585,6 +585,27 @@ class GuiWorkerTests(unittest.TestCase):
                 for part in expected:
                     self.assertIn(part, diagnostic)
 
+    def test_diagnostico_inclui_rejeicao_do_comando_de_versao_pelo_wsl_antigo(self):
+        rejection = "Opção de linha de comando inválida: --version"
+        responses = [
+            _listing("* Ubuntu Stopped 1"),
+            CompletedProcess("wsl", 1, b"", rejection.encode("utf-16-le")),
+        ]
+        with patch("wsl_manager.subprocess.run", side_effect=responses):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._on_check_wsl_update()
+            self.pump_until(lambda: self.app._results is None)
+
+        message = self.gui.messagebox.showerror.call_args.args[1]
+        self.assertIn("Consulte o Windows Update", message)
+        self.assertNotIn(rejection, message)
+        self.app.clipboard_append.assert_not_called()
+        self.app._help_menu.add_command.call_args_list[2].kwargs["command"]()
+        diagnostic = self.app.clipboard_append.call_args.args[0]
+        for part in ("Operação: Verificar atualização do WSL", "Código: 1", rejection):
+            self.assertIn(part, diagnostic)
+
     def test_refresh_enumera_registro_uma_vez_e_ignora_disco_wsl1(self):
         winreg = MagicMock()
         root = object()

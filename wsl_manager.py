@@ -225,20 +225,20 @@ def _installed_wsl_version() -> str:
     match = re.fullmatch(r"[^:：]+[:：]\s*([0-9]{1,10}(?:\.[0-9]{1,10}){2,3})", first_line)
     if result.returncode == 0 and match and re.search(r"\bWSL\b", first_line, re.IGNORECASE):
         return match[1]
-    if result.returncode != 0:
-        detail = _decode_console_table(result.stderr).strip() or stdout
-        if "--version" not in detail:
-            raise WslCommandError(
-                f"Não foi possível consultar a versão do WSL (código {result.returncode}). "
-                "Versões antigas integradas ao Windows podem não oferecer wsl --version.",
-                result.returncode,
-                _decode_console_table(result.stderr).strip(),
-                detail,
-            )
-    raise WslError(
+    message = (
         "O WSL não informou a versão do pacote. Versões antigas integradas ao Windows "
         "podem não oferecer wsl --version. Consulte o Windows Update para essas versões."
     )
+    if result.returncode != 0:
+        stderr = _decode_console_table(result.stderr).strip()
+        detail = stderr or stdout
+        if "--version" not in detail:
+            message = (
+                f"Não foi possível consultar a versão do WSL (código {result.returncode}). "
+                "Versões antigas integradas ao Windows podem não oferecer wsl --version."
+            )
+        raise WslCommandError(message, result.returncode, stderr, detail)
+    raise WslError(message)
 
 
 def _latest_wsl_version() -> str:
