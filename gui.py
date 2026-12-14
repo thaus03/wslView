@@ -72,7 +72,7 @@ ctk.set_default_color_theme("blue")
 class WslViewApp(ctk.CTk):
     """Janela principal do gerenciador de distros WSL."""
 
-    def __init__(self, controller: WslController | None = None) -> None:
+    def __init__(self, controller: WslController | None = None, *, refresh_on_start: bool = True) -> None:
         super().__init__()
         self.title(WINDOW_TITLE)
         self.geometry(WINDOW_SIZE)
@@ -88,7 +88,7 @@ class WslViewApp(ctk.CTk):
         self._build_menubar()
         self._build_widgets()
         self._sync_action_controls()
-        self._initial_refresh_id: str | None = self.after_idle(self.refresh)
+        self._initial_refresh_id: str | None = self.after_idle(self.refresh) if refresh_on_start else None
 
     def destroy(self) -> None:
         self._closed.set()
