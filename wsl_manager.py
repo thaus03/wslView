@@ -164,13 +164,10 @@ def get_os_pretty_name(name: str) -> str | None:
 
 
 def _find_vhdx_path(name: str) -> Path | None:
-    """Localiza o arquivo .vhdx de uma distro lendo o registro do Windows.
+    """Localiza o caminho do disco de uma distro lendo o registro do Windows.
 
-    Percorre as subchaves de HKCU\\...\\Lxss (uma por distro registrada,
-    indexada por GUID) até achar a que tem `DistributionName` igual a
-    `name`, lê o valor `BasePath` dela e busca o primeiro `*.vhdx` na
-    pasta. Retorna None em qualquer etapa que falhe: chave/valor ausente,
-    permissão negada, distro não encontrada, ou nenhum .vhdx na pasta.
+    Combina BasePath com VhdFileName, que por padrão é ext4.vhdx.
+    Retorna None se o registro da distro não puder ser lido.
     """
     import winreg  # import local: mantém o módulo importável fora do Windows
 
@@ -193,16 +190,17 @@ def _find_vhdx_path(name: str) -> Path | None:
                     if distro_name != name:
                         continue
                     base_path, _ = winreg.QueryValueEx(subkey, "BasePath")
+                    try:
+                        filename, _ = winreg.QueryValueEx(subkey, "VhdFileName")
+                    except FileNotFoundError:
+                        filename = "ext4.vhdx"
             except OSError:
                 continue
-            try:
-                return next(Path(base_path).glob("*.vhdx"))
-            except (StopIteration, OSError):
-                return None
+            return Path(base_path) / filename
 
 
 def get_vhdx_size_bytes(name: str) -> int | None:
-    """Tamanho em bytes do arquivo .vhdx da distro informada.
+    """Tamanho em bytes do arquivo de disco da distro informada.
 
     Só faz sentido para distros WSL2 (Distro.version == "2"); WSL1 usa
     uma árvore de diretórios real, sem VHDX algum — o chamador deve

@@ -1,9 +1,12 @@
 """Testes de wsl_manager.py sem wsl.exe ou registro reais."""
 from __future__ import annotations
 
+import sys
 import unittest
+from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
-from unittest.mock import call, patch
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, call, patch
 
 from wsl_manager import (
     Distro,
@@ -11,6 +14,7 @@ from wsl_manager import (
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
+    get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
     start_distro,
@@ -146,6 +150,47 @@ class WslActionTests(unittest.TestCase):
             self.assertRaisesRegex(WslCommandError, "erro"),
         ):
             shutdown_all()
+
+
+class VhdxSizeTests(unittest.TestCase):
+    @staticmethod
+    def _registry_patch(base_path: Path, filename: str | None = None):
+        values = {"DistributionName": "Ubuntu", "BasePath": str(base_path)}
+        if filename is not None:
+            values["VhdFileName"] = filename
+
+        def query_value(_key, name):
+            if name not in values:
+                raise FileNotFoundError(name)
+            return values[name], 1
+
+        winreg = MagicMock()
+        winreg.EnumKey.side_effect = ["guid", OSError]
+        winreg.QueryValueEx.side_effect = query_value
+        return patch.dict(sys.modules, {"winreg": winreg})
+
+    def test_usa_ext4_quando_nome_nao_esta_no_registro(self) -> None:
+        with TemporaryDirectory() as directory:
+            base_path = Path(directory)
+            (base_path / "ext4.vhdx").write_bytes(b"disco padrao")
+            with self._registry_patch(base_path):
+                self.assertEqual(get_vhdx_size_bytes("Ubuntu"), 12)
+
+    def test_usa_disco_registrado_com_caminho_unicode_e_outro_vhdx(self) -> None:
+        with TemporaryDirectory(prefix="Distribuição-") as directory:
+            base_path = Path(directory)
+            (base_path / "backup.vhdx").write_bytes(b"backup")
+            (base_path / "disco da distribuição.vhd").write_bytes(b"disco registrado")
+            with self._registry_patch(base_path, "disco da distribuição.vhd"):
+                self.assertEqual(get_vhdx_size_bytes("Ubuntu"), 16)
+
+    def test_retorna_none_quando_o_disco_correto_nao_existe(self) -> None:
+        with TemporaryDirectory() as directory:
+            base_path = Path(directory)
+            (base_path / "backup.vhdx").write_bytes(b"backup")
+            for filename in (None, "ausente.vhdx"):
+                with self.subTest(filename=filename), self._registry_patch(base_path, filename):
+                    self.assertIsNone(get_vhdx_size_bytes("Ubuntu"))
 
 
 if __name__ == "__main__":
