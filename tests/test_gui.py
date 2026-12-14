@@ -1,0 +1,257 @@
+"""Testes do worker da GUI, sem Tk ou WSL reais."""
+from __future__ import annotations
+
+import sys
+import unittest
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
+from threading import Event, get_ident
+from time import monotonic, sleep
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
+
+
+class FakeRoot:
+    def __init__(self) -> None:
+        self.callbacks = {}
+        self.title = Mock()
+        self.geometry = Mock()
+        self.minsize = Mock()
+        self.iconbitmap = Mock()
+
+    def after(self, _delay, callback, *args):
+        callback_id = object()
+        self.callbacks[callback_id] = (callback, args)
+        return callback_id
+
+    def after_idle(self, callback):
+        return self.after(0, callback)
+
+    def after_cancel(self, callback_id):
+        self.callbacks.pop(callback_id, None)
+
+    def pump(self):
+        for callback_id in list(self.callbacks):
+            if callback_id in self.callbacks:
+                callback, args = self.callbacks.pop(callback_id)
+                callback(*args)
+
+    def destroy(self):
+        self.callbacks.clear()
+
+
+def _load_gui():
+    tk = ModuleType("tkinter")
+    tk.messagebox = SimpleNamespace(showerror=Mock(), showinfo=Mock(), askyesno=Mock(return_value=True))
+    tk.font = ModuleType("tkinter.font")
+    ctk = ModuleType("customtkinter")
+    ctk.CTk = FakeRoot
+    ctk.CTkFrame = lambda *args, **kwargs: Mock()
+    ctk.CTkLabel = lambda *args, **kwargs: Mock()
+    ctk.set_appearance_mode = Mock()
+    ctk.set_default_color_theme = Mock()
+    path = Path(__file__).resolve().parents[1] / "gui.py"
+    spec = spec_from_file_location("_test_wslview_gui", path)
+    gui = module_from_spec(spec)
+    with patch.dict(sys.modules, {
+        spec.name: gui,
+        "tkinter": tk,
+        "tkinter.font": tk.font,
+        "customtkinter": ctk,
+        "theme": None,
+    }):
+        del sys.modules["theme"]
+        spec.loader.exec_module(gui)
+    return gui
+
+
+def _listing(*rows):
+    table = "NAME STATE VERSION\n" + "\n".join(rows)
+    return CompletedProcess("wsl", 0, table.encode("utf-16-le"), b"")
+
+
+class GuiWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.gui = _load_gui()
+        self.main_thread = get_ident()
+        def build_widgets(app):
+            app.status_var = Mock()
+            app.list_frame = Mock()
+
+        with (
+            patch.object(self.gui.WslViewApp, "_build_menubar"),
+            patch.object(self.gui.WslViewApp, "_build_widgets", build_widgets),
+        ):
+            self.app = self.gui.WslViewApp()
+        self.addCleanup(lambda: self.app.destroy() if not self.app._closed.is_set() else None)
+
+    def pump_until(self, ready):
+        deadline = monotonic() + 3
+        while not ready():
+            self.app.pump()
+            if monotonic() >= deadline:
+                self.fail("A operação gráfica não terminou a tempo")
+            sleep(0.005)
+
+    def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
+        listing_started = Event()
+        detail_started = Event()
+        release_listing = Event()
+        release_detail = Event()
+        self.addCleanup(release_listing.set)
+        self.addCleanup(release_detail.set)
+        threads = []
+
+        def run(cmd, **_kwargs):
+            threads.append(get_ident())
+            if "--list" in cmd:
+                listing_started.set()
+                release_listing.wait(3)
+                return _listing("* Ubuntu Running 1")
+            detail_started.set()
+            release_detail.wait(3)
+            return CompletedProcess(cmd, 0, b'PRETTY_NAME="Ubuntu LTS"\n', b"")
+
+        with patch("wsl_manager.subprocess.run", side_effect=run) as runner:
+            runner.assert_not_called()
+            self.app.pump()
+            self.assertTrue(listing_started.wait(3))
+            self.app.refresh()
+            self.app._on_shutdown_all()
+            runner.assert_called_once()
+            self.gui.messagebox.askyesno.assert_not_called()
+
+            ui_thread = Mock()
+            self.app.after_idle(lambda: ui_thread(get_ident()))
+            self.app.pump()
+            ui_thread.assert_called_once_with(self.main_thread)
+            self.assertEqual(self.app._row_frames, {})
+
+            release_listing.set()
+            self.assertTrue(detail_started.wait(3))
+            self.pump_until(lambda: "Ubuntu" in self.app._row_frames)
+            self.app._detail_labels["Ubuntu"][0].configure.assert_not_called()
+            previous_results = self.app._results
+            release_detail.set()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._detail_labels["Ubuntu"][0].configure.assert_called_once_with(text="Ubuntu LTS")
+            self.assertEqual(self.app.callbacks, {})
+            self.assertTrue(all(thread != self.main_thread for thread in threads))
+
+            listing_started.clear()
+            release_listing.clear()
+            self.app.refresh()
+            self.assertTrue(listing_started.wait(3))
+            previous_results.put([self.gui.Distro("Antiga", "Stopped", "1", False)])
+            self.app._poll_results(previous_results)
+            self.app.after_idle(lambda: ui_thread(get_ident()))
+            self.app.pump()
+            self.assertEqual(ui_thread.call_count, 2)
+            self.assertNotIn("Antiga", self.app._row_frames)
+            release_listing.set()
+            self.pump_until(lambda: self.app._results is None)
+            self.assertEqual(runner.call_count, 4)
+            self.assertEqual(self.app.callbacks, {})
+
+    def test_ignora_resultado_do_worker_depois_de_fechar(self):
+        started = Event()
+        release = Event()
+        self.addCleanup(release.set)
+
+        def run(*_args, **_kwargs):
+            started.set()
+            release.wait(3)
+            return _listing("* Ubuntu Running 1")
+
+        with patch("wsl_manager.subprocess.run", side_effect=run) as runner:
+            self.app.pump()
+            self.assertTrue(started.wait(3))
+            results = self.app._results
+            self.app.destroy()
+            release.set()
+            self.assertEqual(results.get(timeout=3)[0].name, "Ubuntu")
+            self.assertIsNone(results.get(timeout=3))
+            self.app._poll_results(results)
+            self.assertEqual(self.app._row_frames, {})
+            self.assertEqual(self.app.callbacks, {})
+            runner.assert_called_once()
+
+    def test_timeout_e_falha_de_disco_nao_ocultam_outras_distros(self):
+        responses = [
+            _listing("* Ubuntu Running 2", "Debian Running 2", "Alpine Stopped 1"),
+            TimeoutExpired("cat", 15),
+            CompletedProcess("cat", 0, b'PRETTY_NAME="Debian GNU/Linux"\n', b""),
+        ]
+        disk = Mock()
+        disk.stat.return_value = SimpleNamespace(st_size=2048)
+        inaccessible_disk = Mock()
+        inaccessible_disk.stat.side_effect = PermissionError("acesso negado")
+        with (
+            patch("wsl_manager.subprocess.run", side_effect=responses) as runner,
+            patch("wsl_manager._find_vhdx_path", side_effect=[disk, inaccessible_disk]) as find_disk,
+        ):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+        self.assertEqual(list(self.app._row_frames), ["Ubuntu", "Debian", "Alpine"])
+        ubuntu_os, ubuntu_disk = self.app._detail_labels["Ubuntu"]
+        debian_os, debian_disk = self.app._detail_labels["Debian"]
+        ubuntu_os.configure.assert_called_once_with(text="—")
+        ubuntu_disk.configure.assert_called_once_with(text="2.0 KB")
+        debian_os.configure.assert_called_once_with(text="Debian GNU/Linux")
+        debian_disk.configure.assert_called_once_with(text="—")
+        self.assertEqual(runner.call_count, 3)
+        self.assertEqual(find_disk.call_count, 2)
+
+    def test_acoes_mostram_falha_e_atualizam_so_no_sucesso(self):
+        with patch("wsl_manager.subprocess.run", return_value=_listing("* Ubuntu Stopped 1")):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+
+        handlers = (
+            (self.app._on_start, "-d"),
+            (self.app._on_stop, "--terminate"),
+            (self.app._on_shutdown_all, "--shutdown"),
+        )
+        for handler, command in handlers:
+            with self.subTest(command=command):
+                self.app._select("Ubuntu")
+                self.gui.messagebox.showerror.reset_mock()
+                with patch("wsl_manager.subprocess.run", return_value=CompletedProcess(command, 1, b"erro", b"")) as runner:
+                    handler()
+                    self.pump_until(lambda: self.app._results is None)
+                self.assertEqual(runner.call_args.args[0][1], command)
+                runner.assert_called_once()
+                self.gui.messagebox.showerror.assert_called_once()
+                self.assertIn("erro", self.gui.messagebox.showerror.call_args.args[1])
+
+                started = Event()
+                release = Event()
+                self.addCleanup(release.set)
+
+                def run(cmd, started=started, release=release, **_kwargs):
+                    if "--list" in cmd:
+                        return _listing("* Ubuntu Stopped 1", "Debian Stopped 1")
+                    started.set()
+                    release.wait(3)
+                    return CompletedProcess(cmd, 0, b"", b"")
+
+                self.gui.messagebox.showerror.reset_mock()
+                with patch("wsl_manager.subprocess.run", side_effect=run) as runner:
+                    handler()
+                    self.assertTrue(started.wait(3))
+                    ping = Mock()
+                    self.app.after_idle(ping)
+                    self.app.refresh()
+                    self.app.pump()
+                    ping.assert_called_once()
+                    runner.assert_called_once()
+                    release.set()
+                    self.pump_until(lambda: self.app._results is None)
+                    self.assertEqual(runner.call_count, 2)
+                self.gui.messagebox.showerror.assert_not_called()
+                self.assertIn("Debian", self.app._row_frames)
+
+
+if __name__ == "__main__":
+    unittest.main()
