@@ -19,7 +19,6 @@ from theme import COLORS, DIMENSIONS, SPACING
 from wsl_manager import (
     Distro,
     WslError,
-    WslNotFoundError,
     WslUpdateCheck,
     check_wsl_update,
     format_size,
@@ -43,6 +42,7 @@ STOP_LABEL = "Parar"
 SHUTDOWN_LABEL = "Encerrar todas..."
 VHDX_HELP_LABEL = "Tamanho do VHDX"
 CHECK_UPDATE_LABEL = "Verificar atualizações do WSL"
+COPY_DIAGNOSTIC_LABEL = "Copiar diagnóstico"
 ABOUT_LABEL = "Sobre o wslView"
 WSL_UPDATE_TITLE = "Atualização do WSL"
 DISTRO_STATE_LABELS = {
@@ -66,7 +66,23 @@ class DistroDetails:
 @dataclass(frozen=True)
 class OperationError:
     message: str
+    operation: str
+    category: str
+    code: int | None
+    detail: str
     show_dialog: bool = False
+    stale: bool = True
+
+    @classmethod
+    def from_error(
+        cls, operation: str, error: WslError, *, show_dialog: bool = False, stale: bool = True,
+    ) -> OperationError:
+        return cls(
+            str(error), operation, error.category,
+            getattr(error, "returncode", getattr(error, "code", None)),
+            getattr(error, "detail", "")[-1200:],
+            show_dialog, stale,
+        )
 
 
 @dataclass(frozen=True)
@@ -108,6 +124,7 @@ class WslViewApp(ctk.CTk):
         self.iconbitmap(str(ICON_PATH))
 
         self._has_snapshot = False
+        self._last_error: OperationError | None = None
         self._distros: dict[str, Distro] = {}
         self._os_names: dict[tuple[str, str], str] = {}
         self._results: ResultQueue | None = None
@@ -142,6 +159,7 @@ class WslViewApp(ctk.CTk):
         help_menu = tk.Menu(menubar, tearoff=False)
         help_menu.add_command(label=VHDX_HELP_LABEL, command=self._show_vhdx_help)
         help_menu.add_command(label=CHECK_UPDATE_LABEL, command=self._on_check_wsl_update)
+        help_menu.add_command(label=COPY_DIAGNOSTIC_LABEL, command=self._copy_diagnostic, state="disabled")
         help_menu.add_separator()
         help_menu.add_command(label=ABOUT_LABEL, command=self._show_about)
         menubar.add_cascade(label="Ajuda", menu=help_menu)
@@ -157,6 +175,19 @@ class WslViewApp(ctk.CTk):
             "Não mostra o espaço usado dentro do Linux nem o espaço fisicamente ocupado no disco do Windows.",
             parent=self,
         )
+
+    def _copy_diagnostic(self) -> None:
+        error = self._last_error
+        if error is None:
+            return
+        lines = [f"Operação: {error.operation}", f"Categoria: {error.category}"]
+        if error.code is not None:
+            lines.append(f"Código: {error.code}")
+        lines.append(error.message)
+        if error.detail:
+            lines.append(f"Detalhe: {error.detail}")
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lines))
 
     def _show_about(self) -> None:
         tk_version = self.tk.call("set", "tk_patchLevel")
@@ -343,11 +374,14 @@ class WslViewApp(ctk.CTk):
                 if result.reboot_required:
                     message += "\nReinicie o Windows para concluir a instalação."
                 messagebox.showinfo(WSL_UPDATE_TITLE, message, parent=self)
-            elif result.show_dialog:
-                messagebox.showerror(WINDOW_TITLE, result.message)
             else:
-                prefix = "Dados desatualizados. " if self._has_snapshot else ""
-                self.status_var.set(f"{prefix}{result.message}")
+                self._last_error = result
+                self._help_menu.entryconfigure(COPY_DIAGNOSTIC_LABEL, state="normal")
+                if result.show_dialog:
+                    messagebox.showerror(WINDOW_TITLE, result.message)
+                else:
+                    prefix = "Dados desatualizados. " if self._has_snapshot and result.stale else ""
+                    self.status_var.set(f"{prefix}{result.message}")
 
     def _on_check_wsl_update(self) -> None:
         self._submit(self._check_wsl_update)
@@ -359,7 +393,7 @@ class WslViewApp(ctk.CTk):
         try:
             results.put(check_wsl_update())
         except WslError as exc:
-            results.put(OperationError(str(exc), show_dialog=True))
+            results.put(OperationError.from_error("Verificar atualização do WSL", exc, show_dialog=True))
 
     def _report_wsl_update(self, result: WslUpdateCheck) -> bool:
         versions = f"Versão instalada: {result.installed}\nVersão estável publicada: {result.latest}"
@@ -380,7 +414,7 @@ class WslViewApp(ctk.CTk):
         try:
             results.put(WslUpdateFinished(update_wsl()))
         except WslError as exc:
-            results.put(OperationError(str(exc), show_dialog=True))
+            results.put(OperationError.from_error("Instalar atualização do WSL", exc, show_dialog=True))
         self._os_names.clear()
         self._load_distros(results, closed)
 
@@ -389,13 +423,9 @@ class WslViewApp(ctk.CTk):
             return
         try:
             distros = list_distros()
-        except WslNotFoundError:
-            self._os_names.clear()
-            results.put(OperationError("wsl.exe não encontrado. O WSL está instalado?"))
-            return
         except WslError as exc:
             self._os_names.clear()
-            results.put(OperationError(str(exc)))
+            results.put(OperationError.from_error("Listar distribuições", exc))
             return
 
         results.put(distros)
@@ -403,13 +433,16 @@ class WslViewApp(ctk.CTk):
             return
         running = {(distro.name, distro.version) for distro in distros if distro.state == "Running"}
         self._os_names = {key: value for key, value in self._os_names.items() if key in running}
-        paths = get_vhdx_paths({distro.name for distro in distros if distro.version == "2"})
+        paths = get_vhdx_paths(
+            {distro.name for distro in distros if distro.version == "2"},
+            report_error=lambda exc: results.put(OperationError.from_error("Consultar registro", exc, stale=False)),
+        )
         for distro in distros:
             if closed.is_set():
                 return
-            results.put(self._load_details(distro, paths))
+            results.put(self._load_details(distro, paths, results))
 
-    def _load_details(self, distro: Distro, paths: dict[str, Path]) -> DistroDetails:
+    def _load_details(self, distro: Distro, paths: dict[str, Path], results: ResultQueue) -> DistroDetails:
         os_name = None
         vhdx_size = None
         if distro.state == "Running":
@@ -418,15 +451,15 @@ class WslViewApp(ctk.CTk):
             if os_name is None:
                 try:
                     os_name = get_os_pretty_name(distro.name)
-                except (WslError, OSError):
-                    pass
+                except WslError as exc:
+                    results.put(OperationError.from_error("Consultar sistema da distribuição", exc, stale=False))
                 if os_name:
                     self._os_names[key] = os_name
         if distro.version == "2":
             try:
                 vhdx_size = get_vhdx_size_bytes(distro.name, paths)
-            except (WslError, OSError):
-                pass
+            except WslError as exc:
+                results.put(OperationError.from_error("Consultar VHDX", exc, stale=False))
         return DistroDetails(distro.name, os_name, vhdx_size)
 
     def _render_distros(self, distros: list[Distro]) -> None:
@@ -514,7 +547,7 @@ class WslViewApp(ctk.CTk):
         name = self._action_target("Stopped")
         if name is None:
             return
-        self._submit(partial(self._run_action, partial(start_distro, name), name))
+        self._submit(partial(self._run_action, partial(start_distro, name), name, "Iniciar distribuição"))
 
     def _on_stop(self) -> None:
         name = self._action_target("Running")
@@ -528,7 +561,7 @@ class WslViewApp(ctk.CTk):
             parent=self,
         ):
             return
-        self._submit(partial(self._run_action, partial(stop_distro, name), name))
+        self._submit(partial(self._run_action, partial(stop_distro, name), name, "Parar distribuição"))
 
     def _on_shutdown_all(self) -> None:
         if self._closed.is_set() or self._results is not None:
@@ -539,15 +572,15 @@ class WslViewApp(ctk.CTk):
             icon="warning",
         ):
             return
-        self._submit(partial(self._run_action, shutdown_all, None))
+        self._submit(partial(self._run_action, shutdown_all, None, "Encerrar todas as distribuições"))
 
     def _run_action(
-        self, action: Callable[[], None], name: str | None, results: ResultQueue, closed: Event,
+        self, action: Callable[[], None], name: str | None, operation: str, results: ResultQueue, closed: Event,
     ) -> None:
         try:
             action()
         except WslError as exc:
-            results.put(OperationError(str(exc), show_dialog=True))
+            results.put(OperationError.from_error(operation, exc, show_dialog=True))
             return
         if name is None:
             self._os_names.clear()

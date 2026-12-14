@@ -46,6 +46,10 @@ O Windows pode solicitar permissão de administrador. Versões antigas do WSL
 integradas ao Windows podem não oferecer `wsl --version`; nesse caso,
 consulte o Windows Update.
 
+Após uma falha, **Ajuda → Copiar diagnóstico** copia os detalhes do último erro
+para a área de transferência. Os detalhes podem incluir caminhos ou nomes;
+revise o texto antes de compartilhar. O aplicativo não grava nem envia o diagnóstico.
+
 ## Gerando o executável (.exe)
 
 Um `.exe` pronto é gerado automaticamente a cada push/PR pela CI — veja o

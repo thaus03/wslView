@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from errno import EACCES
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
@@ -13,13 +14,17 @@ from urllib.error import HTTPError, URLError
 from wsl_manager import (
     WSL_LATEST_RELEASE_URL,
     Distro,
+    WslAccessError,
     WslCommandError,
     WslError,
+    WslNotFoundError,
     WslTimeoutError,
     _decode_console_table,
     _parse_distro_list,
+    _resolve_wsl_executable,
     check_wsl_update,
     format_size,
+    get_vhdx_paths,
     get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
@@ -108,10 +113,11 @@ class WslListTests(unittest.TestCase):
         quiet = CompletedProcess("wsl", 0, "Ubuntu\n".encode("utf-16-le"), b"")
         with (
             patch("wsl_manager._run_wsl", side_effect=[verbose, quiet]),
-            self.assertRaisesRegex(WslCommandError, "Acesso negado") as raised,
+            self.assertRaisesRegex(WslCommandError, "Falha ao listar") as raised,
         ):
             list_distros()
         self.assertEqual(raised.exception.returncode, 2)
+        self.assertEqual(raised.exception.detail, "Acesso negado")
 
     def test_preserva_stdout_original_quando_modo_quiet_falha(self) -> None:
         verbose = CompletedProcess("wsl", 2, "Falha ao listar".encode("utf-16-le"), b"")
@@ -123,20 +129,58 @@ class WslListTests(unittest.TestCase):
             ):
                 list_distros()
             self.assertEqual(raised.exception.returncode, 2)
+            self.assertEqual(raised.exception.detail, "Falha ao listar")
 
 
-class WslActionTests(unittest.TestCase):
+class WslExecutableTests(unittest.TestCase):
+    def test_caminho_de_sistema_em_cada_arquitetura(self) -> None:
+        with TemporaryDirectory() as directory:
+            windows = Path(directory)
+            with patch("wsl_manager._system_windows_directory", return_value=windows):
+                with patch("wsl_manager.sys.maxsize", 2**31 - 1):
+                    self.assertEqual(_resolve_wsl_executable(), windows / "System32" / "wsl.exe")
+                    (windows / "Sysnative").mkdir()
+                    self.assertEqual(_resolve_wsl_executable(), windows / "Sysnative" / "wsl.exe")
+                with patch("wsl_manager.sys.maxsize", 2**63 - 1):
+                    self.assertEqual(_resolve_wsl_executable(), windows / "System32" / "wsl.exe")
+
+    def test_executavel_ausente_ou_sem_permissao_nao_tenta_path(self) -> None:
+        executable = Path("/Windows/System32/wsl.exe")
+        for cause, error, message in (
+            (FileNotFoundError(), WslNotFoundError, "Verifique se o WSL está instalado"),
+            (PermissionError(EACCES, "negado", "/privado"), WslAccessError, "Verifique as permissões"),
+        ):
+            with (
+                self.subTest(cause=cause),
+                patch("wsl_manager._resolve_wsl_executable", return_value=executable),
+                patch("wsl_manager.subprocess.run", side_effect=cause) as run,
+                self.assertRaisesRegex(error, message) as raised,
+            ):
+                list_distros()
+            self.assertNotIn("/privado", str(raised.exception))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [str(executable), "--list", "--verbose"])
+
+
+class WslProcessTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        resolver = patch("wsl_manager._resolve_wsl_executable", return_value=Path("/Windows/System32/wsl.exe"))
+        resolver.start()
+        self.addCleanup(resolver.stop)
+
+
+class WslActionTests(WslProcessTestCase):
     def test_codigo_de_saida_e_timeout_das_acoes(self) -> None:
         actions = (
-            (start_distro, ("Ubuntu",), ["-d", "Ubuntu", "-e", "true"], "iniciar Ubuntu"),
-            (stop_distro, ("Ubuntu",), ["--terminate", "Ubuntu"], "parar Ubuntu"),
+            (start_distro, ("Ubuntu",), ["-d", "Ubuntu", "-e", "true"], "iniciar a distribuição"),
+            (stop_distro, ("Ubuntu",), ["--terminate", "Ubuntu"], "parar a distribuição"),
             (shutdown_all, (), ["--shutdown"], "encerrar todas as distros"),
         )
         for action, args, cmd, operation in actions:
             with self.subTest(operation=operation), patch("wsl_manager.subprocess.run") as run:
                 run.return_value = CompletedProcess(cmd, 0, b"", b"")
                 self.assertIsNone(action(*args))
-                self.assertEqual(run.call_args.args[0], ["wsl.exe", *cmd])
+                self.assertEqual(run.call_args.args[0], [str(Path("/Windows/System32/wsl.exe")), *cmd])
 
                 run.return_value = CompletedProcess(cmd, 1, b"", "Falha!".encode("utf-16-le"))
                 with self.assertRaises(WslCommandError) as raised:
@@ -144,7 +188,7 @@ class WslActionTests(unittest.TestCase):
                 self.assertEqual(raised.exception.returncode, 1)
                 self.assertEqual(raised.exception.stderr, "Falha!")
                 self.assertIn(operation, str(raised.exception))
-                self.assertIn("Falha!", str(raised.exception))
+                self.assertIn("Falha!", raised.exception.detail)
 
                 run.side_effect = TimeoutExpired(cmd, 15)
                 with self.assertRaises(WslTimeoutError):
@@ -154,12 +198,13 @@ class WslActionTests(unittest.TestCase):
         result = CompletedProcess(["--shutdown"], 3, b"erro", b"")
         with (
             patch("wsl_manager.subprocess.run", return_value=result),
-            self.assertRaisesRegex(WslCommandError, "erro"),
+            self.assertRaisesRegex(WslCommandError, "Falha ao encerrar") as raised,
         ):
             shutdown_all()
+        self.assertEqual(raised.exception.detail, "erro")
 
 
-class WslUpdateTests(unittest.TestCase):
+class WslUpdateTests(WslProcessTestCase):
     def test_compara_versoes_numericamente_sem_depender_do_idioma(self) -> None:
         for text, encoding, tag, available in (
             ("Versão do WSL: 2.9.9.0\r\nVersão do kernel: 99.5.1", "utf-16-le", "2.10.0", True),
@@ -238,14 +283,15 @@ class WslUpdateTests(unittest.TestCase):
             (740, b"", "como administrador"),
             (0xFFFFFFFF, b"Error code: Wsl/UpdatePackage/0x800702E4", "como administrador"),
             (1223, b"", "foi cancelada"),
-            (1, b"Falha de download", "Falha de download"),
+            (1, b"Falha de download", "Falha ao atualizar"),
         ):
             with (
                 self.subTest(code=code),
                 patch("wsl_manager.subprocess.run", return_value=CompletedProcess([], code, output, b"")),
-                self.assertRaisesRegex(WslCommandError, message),
+                self.assertRaisesRegex(WslCommandError, message) as raised,
             ):
                 update_wsl()
+            self.assertEqual(raised.exception.detail, output.decode())
 
 
 class FormatSizeTests(unittest.TestCase):
@@ -266,6 +312,17 @@ class FormatSizeTests(unittest.TestCase):
 
 
 class VhdxSizeTests(unittest.TestCase):
+    def test_registro_ausente_difere_de_acesso_negado(self) -> None:
+        winreg = MagicMock()
+        with patch.dict(sys.modules, {"winreg": winreg}):
+            winreg.OpenKey.side_effect = FileNotFoundError()
+            self.assertEqual(get_vhdx_paths({"Ubuntu"}), {})
+            winreg.OpenKey.side_effect = PermissionError(EACCES, "negado", "/privado")
+            with self.assertRaisesRegex(WslAccessError, "registro do WSL") as raised:
+                get_vhdx_paths({"Ubuntu"})
+        self.assertEqual(raised.exception.code, EACCES)
+        self.assertNotIn("/privado", str(raised.exception))
+
     @staticmethod
     def _registry_patch(base_path: Path, filename: str | None = None):
         values = {"DistributionName": "Ubuntu", "BasePath": str(base_path)}
