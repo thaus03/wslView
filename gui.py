@@ -1,10 +1,4 @@
-"""Interface gráfica (CustomTkinter) do wslView.
-
-CustomTkinter não tem um widget de tabela equivalente ao ttk.Treeview,
-então a lista de distros é montada como linhas dentro de um
-CTkScrollableFrame. Diálogos (messagebox) continuam do tkinter puro,
-pois o CustomTkinter não oferece substituto tematizado para eles.
-"""
+"""Interface gráfica do wslView com CustomTkinter e ttk."""
 from __future__ import annotations
 
 import sys
@@ -15,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 import customtkinter as ctk
 
@@ -36,7 +30,6 @@ from wsl_manager import (
 
 WINDOW_TITLE = "wslView"
 WINDOW_SIZE = "760x360"
-SCROLLBAR_RESERVE_FALLBACK = 16
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "icon.ico"
 REFRESH_LABEL = "Atualizar"
 START_LABEL = "Iniciar"
@@ -71,26 +64,22 @@ ResultQueue = Queue[list[Distro] | DistroDetails | OperationError | None]
 
 @dataclass(frozen=True)
 class ColumnSpec:
+    id: str
     label: str
-    minsize: int
-    weight: int
+    width: int
+    stretch: bool = False
 
 
 COLUMN_SPECS: tuple[ColumnSpec, ...] = (
-    ColumnSpec("Distribuição", 200, 3),
-    ColumnSpec("Status", 100, 0),
-    ColumnSpec("WSL", 50, 0),
-    ColumnSpec("S.O.", 190, 2),
-    ColumnSpec("VHDX", 90, 0),
+    ColumnSpec("distro", "Distribuição", 200, stretch=True),
+    ColumnSpec("state", "Status", 125),
+    ColumnSpec("version", "WSL", 50),
+    ColumnSpec("os", "S.O.", 190, stretch=True),
+    ColumnSpec("vhdx", "VHDX", 90),
 )
 
 ctk.set_appearance_mode("System")
 ctk.set_default_color_theme("blue")
-
-
-def _configure_columns(container: ctk.CTkBaseClass) -> None:
-    for index, spec in enumerate(COLUMN_SPECS):
-        container.grid_columnconfigure(index, weight=spec.weight, minsize=spec.minsize)
 
 
 class WslViewApp(ctk.CTk):
@@ -103,10 +92,7 @@ class WslViewApp(ctk.CTk):
         self.minsize(680, 320)
         self.iconbitmap(str(ICON_PATH))
 
-        self._selected_name: str | None = None
         self._has_snapshot = False
-        self._row_frames: dict[str, ctk.CTkFrame] = {}
-        self._detail_labels: dict[str, tuple[ctk.CTkLabel, ctk.CTkLabel]] = {}
         self._menus: dict[str, tk.Menu] = {}
         self._results: ResultQueue | None = None
         self._poll_id: str | None = None
@@ -152,19 +138,31 @@ class WslViewApp(ctk.CTk):
         self._menus = {"distro": distro_menu, "ajuda": ajuda_menu}
 
     def _build_widgets(self) -> None:
-        self.header = ctk.CTkFrame(self, fg_color="transparent")
-        self.header.pack(fill="x", padx=SPACING["md"], pady=(SPACING["md"], 0))
-        _configure_columns(self.header)
-        for index, spec in enumerate(COLUMN_SPECS):
-            ctk.CTkLabel(
-                self.header, text=spec.label, anchor="w", font=theme.header_font()
-            ).grid(row=0, column=index, sticky="ew", padx=SPACING["xs"])
-        self.header.grid_columnconfigure(
-            len(COLUMN_SPECS), weight=0, minsize=SCROLLBAR_RESERVE_FALLBACK
-        )
+        self._style = ttk.Style(self)
+        self._style.theme_use("clam")
+        theme.configure_table(self._style, ctk.get_appearance_mode())
 
-        self.list_frame = ctk.CTkScrollableFrame(self)
-        self.list_frame.pack(fill="both", expand=True, padx=SPACING["md"], pady=SPACING["md"])
+        table_frame = ctk.CTkFrame(self, fg_color="transparent")
+        table_frame.pack(fill="both", expand=True, padx=SPACING["md"], pady=SPACING["md"])
+        self._table = ttk.Treeview(
+            table_frame,
+            columns=tuple(spec.id for spec in COLUMN_SPECS),
+            show="headings",
+            selectmode="browse",
+            style="WslView.Treeview",
+        )
+        scrollbar = ttk.Scrollbar(
+            table_frame, orient="vertical", command=self._table.yview,
+            style="WslView.Vertical.TScrollbar",
+        )
+        scrollbar.pack(side="right", fill="y")
+        self._table.configure(yscrollcommand=scrollbar.set)
+        self._table.pack(side="left", fill="both", expand=True)
+
+        for spec in COLUMN_SPECS:
+            self._table.heading(spec.id, text=spec.label, anchor="w")
+            self._table.column(spec.id, width=spec.width, minwidth=80 if spec.stretch else spec.width,
+                               stretch=spec.stretch, anchor="w")
 
         self._build_button_bar()
 
@@ -173,7 +171,10 @@ class WslViewApp(ctk.CTk):
             fill="x", padx=SPACING["md"], pady=(0, SPACING["xs"])
         )
 
-        self.after_idle(self._sync_header_spacer)
+    def _set_appearance_mode(self, mode_string: str) -> None:
+        super()._set_appearance_mode(mode_string)
+        if hasattr(self, "_style"):
+            theme.configure_table(self._style, mode_string)
 
     def _build_button_bar(self) -> None:
         button_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -240,18 +241,6 @@ class WslViewApp(ctk.CTk):
             hover_color=COLORS["danger_hover"],
         ).pack(side="left")
 
-    def _sync_header_spacer(self) -> None:
-        """Ajusta a coluna-espaçadora do cabeçalho para o tamanho real da
-        scrollbar do CTkScrollableFrame, medida após o primeiro layout."""
-        width = SCROLLBAR_RESERVE_FALLBACK
-        try:
-            measured = self.list_frame._scrollbar.winfo_width()
-            if measured > 1:
-                width = measured
-        except AttributeError:
-            pass
-        self.header.grid_columnconfigure(len(COLUMN_SPECS), minsize=width)
-
     def refresh(self) -> None:
         if self._initial_refresh_id is not None:
             self.after_cancel(self._initial_refresh_id)
@@ -295,13 +284,6 @@ class WslViewApp(ctk.CTk):
                 prefix = "Dados desatualizados. " if self._has_snapshot else ""
                 self.status_var.set(f"{prefix}{result.message}")
 
-    def _clear_rows(self) -> None:
-        for frame in self._row_frames.values():
-            frame.destroy()
-        self._row_frames.clear()
-        self._detail_labels.clear()
-        self._selected_name = None
-
     @staticmethod
     def _load_distros(results: ResultQueue, closed: Event) -> None:
         if closed.is_set():
@@ -338,8 +320,8 @@ class WslViewApp(ctk.CTk):
         return DistroDetails(distro.name, os_name, vhdx_size)
 
     def _render_distros(self, distros: list[Distro]) -> None:
-        selected = self._selected_name
-        self._clear_rows()
+        selected = self._selected_distro()
+        self._table.delete(*self._table.get_children())
         self._has_snapshot = True
         if not distros:
             self.status_var.set("Nenhuma distribuição WSL instalada.")
@@ -347,8 +329,10 @@ class WslViewApp(ctk.CTk):
 
         for distro in distros:
             self._add_row(distro)
-        if selected is not None and selected in self._row_frames:
-            self._select(selected)
+        if selected is not None and self._table.exists(selected):
+            self._table.selection_set(selected)
+            self._table.focus(selected)
+            self._table.see(selected)
 
         status = "1 distribuição encontrada." if len(distros) == 1 else f"{len(distros)} distribuições encontradas."
         self.status_var.set(status)
@@ -356,46 +340,23 @@ class WslViewApp(ctk.CTk):
     def _add_row(self, distro: Distro) -> None:
         label = f"{distro.name} *" if distro.is_default else distro.name
         state = DISTRO_STATE_LABELS.get(distro.state, f"Desconhecido ({distro.state})")
-        values = (label, state, distro.version, "—", "—")
-
-        row = ctk.CTkFrame(self.list_frame, fg_color="transparent")
-        row.pack(fill="x", pady=SPACING["xs"])
-        _configure_columns(row)
-        row.bind("<Button-1>", lambda _e, n=distro.name: self._select(n))
-
-        labels = []
-        for index, text in enumerate(values):
-            widget = ctk.CTkLabel(row, text=text, anchor="w")
-            widget.grid(row=0, column=index, sticky="ew", padx=SPACING["xs"])
-            widget.bind("<Button-1>", lambda _e, n=distro.name: self._select(n))
-            labels.append(widget)
-
-        self._row_frames[distro.name] = row
-        self._detail_labels[distro.name] = labels[3], labels[4]
+        self._table.insert("", "end", iid=distro.name, values=(label, state, distro.version, "—", "—"))
 
     def _set_details(self, details: DistroDetails) -> None:
-        os_label, vhdx_label = self._detail_labels[details.name]
-        os_label.configure(text=details.os_name or "—")
+        self._table.set(details.name, "os", details.os_name or "—")
         size = format_size(details.vhdx_size) if details.vhdx_size is not None else "—"
-        vhdx_label.configure(text=size)
-
-    def _select(self, name: str) -> None:
-        if self._selected_name is not None and self._selected_name in self._row_frames:
-            self._row_frames[self._selected_name].configure(fg_color="transparent")
-        self._selected_name = name
-        self._row_frames[name].configure(fg_color=COLORS["selected"])
+        self._table.set(details.name, "vhdx", size)
 
     def _selected_distro(self) -> str | None:
-        if self._selected_name is None:
-            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
-            return None
-        return self._selected_name
+        selection = self._table.selection()
+        return selection[0] if selection else None
 
     def _on_start(self) -> None:
         if self._closed.is_set() or self._results is not None:
             return
         name = self._selected_distro()
         if name is None:
+            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
             return
         self._submit(partial(self._run_action, partial(start_distro, name)))
 
@@ -404,6 +365,7 @@ class WslViewApp(ctk.CTk):
             return
         name = self._selected_distro()
         if name is None:
+            messagebox.showinfo(WINDOW_TITLE, "Selecione uma distribuição na lista.")
             return
         self._submit(partial(self._run_action, partial(stop_distro, name)))
 

@@ -41,10 +41,41 @@ class FakeRoot:
         self.callbacks.clear()
 
 
+class FakeTable:
+    def __init__(self):
+        self.rows = {}
+        self.selected = ()
+        self.focus = Mock()
+        self.see = Mock()
+
+    def get_children(self):
+        return tuple(self.rows)
+
+    def delete(self, *items):
+        for item in items:
+            del self.rows[item]
+        self.selected = tuple(item for item in self.selected if item not in items)
+
+    def exists(self, item):
+        return item in self.rows
+
+    def insert(self, _parent, _index, *, iid, values):
+        self.rows[iid] = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+
+    def set(self, item, column, value):
+        self.rows[item][column] = value
+
+    def selection(self):
+        return self.selected
+
+    def selection_set(self, item):
+        self.selected = (item,)
+
+
 def _load_gui():
     tk = ModuleType("tkinter")
     tk.messagebox = SimpleNamespace(showerror=Mock(), showinfo=Mock(), askyesno=Mock(return_value=True))
-    tk.font = ModuleType("tkinter.font")
+    tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
     ctk.CTk = FakeRoot
     ctk.CTkFrame = lambda *args, **kwargs: Mock()
@@ -57,7 +88,7 @@ def _load_gui():
     with patch.dict(sys.modules, {
         spec.name: gui,
         "tkinter": tk,
-        "tkinter.font": tk.font,
+        "tkinter.ttk": tk.ttk,
         "customtkinter": ctk,
         "theme": None,
     }):
@@ -77,7 +108,7 @@ class GuiWorkerTests(unittest.TestCase):
         self.main_thread = get_ident()
         def build_widgets(app):
             app.status_var = Mock()
-            app.list_frame = Mock()
+            app._table = FakeTable()
 
         with (
             patch.object(self.gui.WslViewApp, "_build_menubar"),
@@ -103,7 +134,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertEqual(self.app._row_frames, {})
+        self.assertEqual(self.app._table.rows, {})
         self.app.status_var.set.assert_called_once_with("Nenhuma distribuição WSL instalada.")
 
     def test_falha_de_refresh_mantem_as_linhas_e_a_selecao(self):
@@ -111,14 +142,13 @@ class GuiWorkerTests(unittest.TestCase):
         with patch("wsl_manager.subprocess.run", side_effect=responses):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-            self.app._select("Ubuntu")
-            row = self.app._row_frames["Ubuntu"]
+            self.app._table.selection_set("Ubuntu")
+            row = self.app._table.rows["Ubuntu"]
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertIs(self.app._row_frames["Ubuntu"], row)
-        row.destroy.assert_not_called()
-        self.assertEqual(self.app._selected_name, "Ubuntu")
+        self.assertIs(self.app._table.rows["Ubuntu"], row)
+        self.assertEqual(self.app._selected_distro(), "Ubuntu")
         message = self.app.status_var.set.call_args.args[0]
         self.assertIn("Dados desatualizados", message)
         self.assertIn("não respondeu a tempo", message)
@@ -132,18 +162,16 @@ class GuiWorkerTests(unittest.TestCase):
         with patch("wsl_manager.subprocess.run", side_effect=responses):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-            self.app._select("Ubuntu")
+            self.app._table.selection_set("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
-            self.assertEqual(self.app._selected_name, "Ubuntu")
-            self.app._row_frames["Ubuntu"].configure.assert_called_once_with(
-                fg_color=self.gui.COLORS["selected"],
-            )
+            self.assertEqual(self.app._selected_distro(), "Ubuntu")
+            self.app._table.focus.assert_called_once_with("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertIsNone(self.app._selected_name)
-        self.assertNotIn("Ubuntu", self.app._row_frames)
+        self.assertIsNone(self.app._selected_distro())
+        self.assertNotIn("Ubuntu", self.app._table.rows)
 
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()
@@ -177,16 +205,17 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.after_idle(lambda: ui_thread(get_ident()))
             self.app.pump()
             ui_thread.assert_called_once_with(self.main_thread)
-            self.assertEqual(self.app._row_frames, {})
+            self.assertEqual(self.app._table.rows, {})
 
             release_listing.set()
             self.assertTrue(detail_started.wait(3))
-            self.pump_until(lambda: "Ubuntu" in self.app._row_frames)
-            self.app._detail_labels["Ubuntu"][0].configure.assert_not_called()
+            self.pump_until(lambda: "Ubuntu" in self.app._table.rows)
+            self.assertEqual(self.app._table.rows["Ubuntu"]["os"], "—")
+            self.assertEqual(self.app._table.rows["Ubuntu"]["state"], "Em execução")
             previous_results = self.app._results
             release_detail.set()
             self.pump_until(lambda: self.app._results is None)
-            self.app._detail_labels["Ubuntu"][0].configure.assert_called_once_with(text="Ubuntu LTS")
+            self.assertEqual(self.app._table.rows["Ubuntu"]["os"], "Ubuntu LTS")
             self.assertEqual(self.app.callbacks, {})
             self.assertTrue(all(thread != self.main_thread for thread in threads))
 
@@ -199,7 +228,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.after_idle(lambda: ui_thread(get_ident()))
             self.app.pump()
             self.assertEqual(ui_thread.call_count, 2)
-            self.assertNotIn("Antiga", self.app._row_frames)
+            self.assertNotIn("Antiga", self.app._table.rows)
             release_listing.set()
             self.pump_until(lambda: self.app._results is None)
             self.assertEqual(runner.call_count, 4)
@@ -224,7 +253,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.assertEqual(results.get(timeout=3)[0].name, "Ubuntu")
             self.assertIsNone(results.get(timeout=3))
             self.app._poll_results(results)
-            self.assertEqual(self.app._row_frames, {})
+            self.assertEqual(self.app._table.rows, {})
             self.assertEqual(self.app.callbacks, {})
             runner.assert_called_once()
 
@@ -244,13 +273,12 @@ class GuiWorkerTests(unittest.TestCase):
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-        self.assertEqual(list(self.app._row_frames), ["Ubuntu", "Debian", "Alpine"])
-        ubuntu_os, ubuntu_disk = self.app._detail_labels["Ubuntu"]
-        debian_os, debian_disk = self.app._detail_labels["Debian"]
-        ubuntu_os.configure.assert_called_once_with(text="—")
-        ubuntu_disk.configure.assert_called_once_with(text="2.0 KB")
-        debian_os.configure.assert_called_once_with(text="Debian GNU/Linux")
-        debian_disk.configure.assert_called_once_with(text="—")
+        rows = self.app._table.rows
+        self.assertEqual(list(rows), ["Ubuntu", "Debian", "Alpine"])
+        self.assertEqual(rows["Ubuntu"]["os"], "—")
+        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KB")
+        self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
+        self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)
         self.assertEqual(find_disk.call_count, 2)
 
@@ -266,7 +294,7 @@ class GuiWorkerTests(unittest.TestCase):
         )
         for handler, command in handlers:
             with self.subTest(command=command):
-                self.app._select("Ubuntu")
+                self.app._table.selection_set("Ubuntu")
                 self.gui.messagebox.showerror.reset_mock()
                 with patch("wsl_manager.subprocess.run", return_value=CompletedProcess(command, 1, b"erro", b"")) as runner:
                     handler()
@@ -301,7 +329,7 @@ class GuiWorkerTests(unittest.TestCase):
                     self.pump_until(lambda: self.app._results is None)
                     self.assertEqual(runner.call_count, 2)
                 self.gui.messagebox.showerror.assert_not_called()
-                self.assertIn("Debian", self.app._row_frames)
+                self.assertIn("Debian", self.app._table.rows)
 
 
 if __name__ == "__main__":

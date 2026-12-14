@@ -1,4 +1,4 @@
-"""Tokens de design do wslView: espaçamento, dimensões, cores e fontes.
+"""Tokens de design e estilos ttk do wslView.
 
 Não substitui o tema de fábrica do CustomTkinter (`set_default_color_theme("blue")`,
 ver gui.py) — apenas nomeia os valores que hoje escapam dele: destrutivo,
@@ -6,9 +6,7 @@ seleção de linha, borda/texto usados nos botões "outline" e o divisor de grup
 """
 from __future__ import annotations
 
-import tkinter.font as tkfont
-
-import customtkinter as ctk
+from tkinter import ttk
 
 SPACING = {
     "xs": 4,
@@ -33,19 +31,23 @@ COLORS = {
     "border": ("#979DA2", "#565B5E"),
     "on_surface": ("gray10", "#DCE4EE"),
     "surface_alt": ("gray86", "gray17"),
+    "table": ("gray98", "gray14"),
 }
 
-_BODY_FAMILY_CANDIDATES = ("Segoe UI Variable", "Segoe UI", "Tahoma")
 
-
-def _resolve_family(candidates: tuple[str, ...]) -> str:
-    available = set(tkfont.families())
-    for name in candidates:
-        if name in available:
-            return name
-    return "TkDefaultFont"
-
-
-def header_font() -> ctk.CTkFont:
-    """Fonte do cabeçalho da tabela de distros. Chamar só após criar o CTk root."""
-    return ctk.CTkFont(family=_resolve_family(_BODY_FAMILY_CANDIDATES), size=13, weight="bold")
+def configure_table(style: ttk.Style, mode: str) -> None:
+    index = 1 if mode == "Dark" else 0
+    background = COLORS["table"][index]
+    foreground = COLORS["on_surface"][index]
+    surface = COLORS["surface_alt"][index]
+    border = COLORS["border"][index]
+    style.configure("WslView.Treeview", background=background, fieldbackground=background,
+                    foreground=foreground, bordercolor=border, lightcolor=border, darkcolor=border)
+    style.map("WslView.Treeview", background=[("selected", COLORS["selected"][index])],
+              foreground=[("selected", foreground)])
+    style.configure("WslView.Treeview.Heading", background=surface, foreground=foreground,
+                    bordercolor=border, lightcolor=surface, darkcolor=surface)
+    style.map("WslView.Treeview.Heading", background=[("active", surface)])
+    style.configure("WslView.Vertical.TScrollbar", troughcolor=background, background=surface,
+                    arrowcolor=foreground, bordercolor=border, lightcolor=surface, darkcolor=surface)
+    style.map("WslView.Vertical.TScrollbar", background=[("active", border)])
