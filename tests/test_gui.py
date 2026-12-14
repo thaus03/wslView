@@ -125,6 +125,17 @@ class GuiWorkerTests(unittest.TestCase):
                 self.fail("A operação gráfica não terminou a tempo")
             sleep(0.005)
 
+    def test_primeira_seta_seleciona_a_primeira_linha_sem_foco_previo(self):
+        self.app._render_distros([self.gui.Distro("Ubuntu", "Stopped", "1", True)])
+        self.app._table.focus.return_value = ""
+
+        self.assertEqual(self.app._select_first_row(None), "break")
+        self.assertEqual(self.app._selected_distro(), "Ubuntu")
+        self.app._table.focus.assert_called_with("Ubuntu")
+
+        self.app._table.focus.return_value = "Ubuntu"
+        self.assertIsNone(self.app._select_first_row(None))
+
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [
             CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b""),

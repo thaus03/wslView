@@ -140,7 +140,7 @@ class WslViewApp(ctk.CTk):
     def _build_widgets(self) -> None:
         self._style = ttk.Style(self)
         self._style.theme_use("clam")
-        theme.configure_table(self._style, ctk.get_appearance_mode())
+        self._configure_styles(ctk.get_appearance_mode())
 
         table_frame = ctk.CTkFrame(self, fg_color="transparent")
         table_frame.pack(fill="both", expand=True, padx=SPACING["md"], pady=SPACING["md"])
@@ -149,8 +149,11 @@ class WslViewApp(ctk.CTk):
             columns=tuple(spec.id for spec in COLUMN_SPECS),
             show="headings",
             selectmode="browse",
+            takefocus=True,
             style="WslView.Treeview",
         )
+        self._table.bind("<Up>", self._select_first_row)
+        self._table.bind("<Down>", self._select_first_row)
         scrollbar = ttk.Scrollbar(
             table_frame, orient="vertical", command=self._table.yview,
             style="WslView.Vertical.TScrollbar",
@@ -174,7 +177,20 @@ class WslViewApp(ctk.CTk):
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
         if hasattr(self, "_style"):
-            theme.configure_table(self._style, mode_string)
+            self._configure_styles(mode_string)
+
+    def _configure_styles(self, mode: str) -> None:
+        theme.configure_table(self._style, mode)
+        theme.configure_buttons(self._style, mode)
+
+    def _select_first_row(self, _event: tk.Event) -> str | None:
+        rows = self._table.get_children()
+        if not rows or self._table.focus():
+            return None
+        self._table.focus(rows[0])
+        self._table.selection_set(rows[0])
+        self._table.see(rows[0])
+        return "break"
 
     def _build_button_bar(self) -> None:
         button_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -183,42 +199,31 @@ class WslViewApp(ctk.CTk):
         primary_group = ctk.CTkFrame(button_frame, fg_color="transparent")
         primary_group.pack(side="left")
 
-        ctk.CTkButton(
+        ttk.Button(
             primary_group,
             text=REFRESH_LABEL,
             command=self.refresh,
-            width=90,
-            height=DIMENSIONS["control_height"],
-            corner_radius=DIMENSIONS["corner_radius"],
-            fg_color="transparent",
-            border_width=1,
-            border_color=COLORS["border"],
-            text_color=COLORS["on_surface"],
-            hover_color=COLORS["surface_alt"],
+            width=10,
+            style="WslView.TButton",
         ).pack(side="left", padx=(0, SPACING["xs"]))
 
-        ctk.CTkButton(
+        self._start_button = ttk.Button(
             primary_group,
             text=START_LABEL,
             command=self._on_start,
-            width=90,
-            height=DIMENSIONS["control_height"],
-            corner_radius=DIMENSIONS["corner_radius"],
-        ).pack(side="left", padx=(0, SPACING["xs"]))
+            width=10,
+            style="Primary.WslView.TButton",
+        )
+        self._start_button.pack(side="left", padx=(0, SPACING["xs"]))
 
-        ctk.CTkButton(
+        self._stop_button = ttk.Button(
             primary_group,
             text=STOP_LABEL,
             command=self._on_stop,
-            width=90,
-            height=DIMENSIONS["control_height"],
-            corner_radius=DIMENSIONS["corner_radius"],
-            fg_color="transparent",
-            border_width=1,
-            border_color=COLORS["border"],
-            text_color=COLORS["on_surface"],
-            hover_color=COLORS["surface_alt"],
-        ).pack(side="left")
+            width=10,
+            style="WslView.TButton",
+        )
+        self._stop_button.pack(side="left")
 
         danger_group = ctk.CTkFrame(button_frame, fg_color="transparent")
         danger_group.pack(side="right")
@@ -230,15 +235,12 @@ class WslViewApp(ctk.CTk):
             fg_color=COLORS["border"],
         ).pack(side="left", padx=SPACING["xl"])
 
-        ctk.CTkButton(
+        ttk.Button(
             danger_group,
             text=SHUTDOWN_LABEL,
             command=self._on_shutdown_all,
-            width=120,
-            height=DIMENSIONS["control_height"],
-            corner_radius=DIMENSIONS["corner_radius"],
-            fg_color=COLORS["danger"],
-            hover_color=COLORS["danger_hover"],
+            width=16,
+            style="Danger.WslView.TButton",
         ).pack(side="left")
 
     def refresh(self) -> None:
