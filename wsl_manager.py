@@ -57,17 +57,12 @@ def _run_wsl(args: list[str], timeout: float | None = 15) -> subprocess.Complete
 
 
 def _decode_console_table(raw: bytes) -> str:
-    """Decodifica texto tabular impresso pelo próprio wsl.exe (UTF-16 nativo do Windows).
-
-    Usa "utf-16" (não "utf-16-le") de propósito: autodetecta e remove o
-    BOM quando presente, em vez de assumir sua ausência.
-    """
-    for encoding in ("utf-16", "utf-8"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace")
+    """Decodifica texto do wsl.exe em UTF-16 ou UTF-8 (WSL_UTF8=1)."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if raw[1::2].count(b"\0") > raw[::2].count(b"\0"):
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def _decode_linux_output(raw: bytes) -> str:
@@ -97,31 +92,40 @@ def _parse_distro_list(output: str) -> list[Distro]:
     return distros
 
 
+def _confirm_no_distros() -> bool:
+    try:
+        result = _run_wsl(["--list", "--all", "--quiet"])
+    except (WslError, OSError):
+        return False
+    return (
+        result.returncode == 0
+        and not _decode_console_table(result.stdout).strip()
+        and not _decode_console_table(result.stderr).strip()
+    )
+
+
 def list_distros() -> list[Distro]:
     """Lista as distros WSL instaladas com nome, estado e versão."""
     result = _run_wsl(["--list", "--verbose"])
     if result.returncode != 0:
+        if _confirm_no_distros():
+            return []
         stderr_text = _decode_console_table(result.stderr).strip()
+        detail = stderr_text or _decode_console_table(result.stdout).strip()
         raise WslCommandError(
-            stderr_text or "wsl.exe retornou um erro ao listar as distros.",
+            detail or "wsl.exe retornou um erro ao listar as distros.",
             result.returncode,
             stderr_text,
         )
     return _parse_distro_list(_decode_console_table(result.stdout))
 
 
-def _decode_action_diagnostic(raw: bytes) -> str:
-    if b"\0" in raw or raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return _decode_console_table(raw).strip()
-    return _decode_linux_output(raw).strip()
-
-
 def _run_action(args: list[str], operation: str) -> None:
     result = _run_wsl(args)
     if result.returncode == 0:
         return
-    stderr = _decode_action_diagnostic(result.stderr)
-    detail = stderr or _decode_action_diagnostic(result.stdout)
+    stderr = _decode_console_table(result.stderr).strip()
+    detail = stderr or _decode_console_table(result.stdout).strip()
     message = f"Falha ao {operation} (código {result.returncode})."
     if detail:
         message = f"{message}\n{detail}"
@@ -160,13 +164,10 @@ def get_os_pretty_name(name: str) -> str | None:
 
 
 def _find_vhdx_path(name: str) -> Path | None:
-    """Localiza o arquivo .vhdx de uma distro lendo o registro do Windows.
+    """Localiza o caminho do disco de uma distro lendo o registro do Windows.
 
-    Percorre as subchaves de HKCU\\...\\Lxss (uma por distro registrada,
-    indexada por GUID) até achar a que tem `DistributionName` igual a
-    `name`, lê o valor `BasePath` dela e busca o primeiro `*.vhdx` na
-    pasta. Retorna None em qualquer etapa que falhe: chave/valor ausente,
-    permissão negada, distro não encontrada, ou nenhum .vhdx na pasta.
+    Combina BasePath com VhdFileName, que por padrão é ext4.vhdx.
+    Retorna None se o registro da distro não puder ser lido.
     """
     import winreg  # import local: mantém o módulo importável fora do Windows
 
@@ -189,16 +190,17 @@ def _find_vhdx_path(name: str) -> Path | None:
                     if distro_name != name:
                         continue
                     base_path, _ = winreg.QueryValueEx(subkey, "BasePath")
+                    try:
+                        filename, _ = winreg.QueryValueEx(subkey, "VhdFileName")
+                    except FileNotFoundError:
+                        filename = "ext4.vhdx"
             except OSError:
                 continue
-            try:
-                return next(Path(base_path).glob("*.vhdx"))
-            except (StopIteration, OSError):
-                return None
+            return Path(base_path) / filename
 
 
 def get_vhdx_size_bytes(name: str) -> int | None:
-    """Tamanho em bytes do arquivo .vhdx da distro informada.
+    """Tamanho em bytes do arquivo de disco da distro informada.
 
     Só faz sentido para distros WSL2 (Distro.version == "2"); WSL1 usa
     uma árvore de diretórios real, sem VHDX algum — o chamador deve

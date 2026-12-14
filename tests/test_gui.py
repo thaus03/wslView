@@ -94,6 +94,57 @@ class GuiWorkerTests(unittest.TestCase):
                 self.fail("A operação gráfica não terminou a tempo")
             sleep(0.005)
 
+    def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
+        responses = [
+            CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b""),
+            CompletedProcess("wsl", 0, b"", b""),
+        ]
+        with patch("wsl_manager.subprocess.run", side_effect=responses):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+
+        self.assertEqual(self.app._row_frames, {})
+        self.app.status_var.set.assert_called_once_with("Nenhuma distro WSL instalada.")
+
+    def test_falha_de_refresh_mantem_as_linhas_e_a_selecao(self):
+        responses = [_listing("* Ubuntu Stopped 1"), TimeoutExpired("wsl", 15)]
+        with patch("wsl_manager.subprocess.run", side_effect=responses):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._select("Ubuntu")
+            row = self.app._row_frames["Ubuntu"]
+            self.app.refresh()
+            self.pump_until(lambda: self.app._results is None)
+
+        self.assertIs(self.app._row_frames["Ubuntu"], row)
+        row.destroy.assert_not_called()
+        self.assertEqual(self.app._selected_name, "Ubuntu")
+        message = self.app.status_var.set.call_args.args[0]
+        self.assertIn("Dados desatualizados", message)
+        self.assertIn("não respondeu a tempo", message)
+
+    def test_refresh_preserva_selecao_apenas_se_a_distro_continua_na_lista(self):
+        responses = [
+            _listing("* Ubuntu Stopped 1"),
+            _listing("* Debian Stopped 1", "Ubuntu Stopped 1"),
+            _listing("* Debian Stopped 1"),
+        ]
+        with patch("wsl_manager.subprocess.run", side_effect=responses):
+            self.app.pump()
+            self.pump_until(lambda: self.app._results is None)
+            self.app._select("Ubuntu")
+            self.app.refresh()
+            self.pump_until(lambda: self.app._results is None)
+            self.assertEqual(self.app._selected_name, "Ubuntu")
+            self.app._row_frames["Ubuntu"].configure.assert_called_once_with(
+                fg_color=self.gui.COLORS["selected"],
+            )
+            self.app.refresh()
+            self.pump_until(lambda: self.app._results is None)
+
+        self.assertIsNone(self.app._selected_name)
+        self.assertNotIn("Ubuntu", self.app._row_frames)
+
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()
         detail_started = Event()
