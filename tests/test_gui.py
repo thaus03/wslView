@@ -190,6 +190,30 @@ class GuiWorkerTests(unittest.TestCase):
             call("Danger.WslView.TButton", font=body),
         ])
 
+    def test_reserva_rodape_antes_de_expandir_tabela(self):
+        layout = Mock()
+        with (
+            patch.object(self.gui.ctk, "CTkFrame", side_effect=[layout.table, layout.buttons, Mock(), Mock(), Mock()]),
+            patch.object(self.gui.ctk, "CTkLabel", return_value=layout.status),
+            patch.object(self.gui.ctk, "ScalingTracker", create=True),
+            patch.object(self.gui.tk, "StringVar", create=True),
+            patch.object(self.gui.ttk, "Style", create=True),
+            patch.object(self.gui.ttk, "Treeview", create=True),
+            patch.object(self.gui.ttk, "Scrollbar", create=True),
+            patch.object(self.gui.ttk, "Button", create=True),
+            patch.object(self.app, "_configure_styles"),
+            patch.object(self.app, "_configure_table_scale"),
+            patch.object(self.gui.ctk, "get_appearance_mode", create=True),
+        ):
+            self.app._build_widgets()
+
+        pack_order = [(name, kwargs.get("side"), kwargs.get("expand")) for name, _, kwargs in layout.mock_calls]
+        self.assertEqual(pack_order, [
+            ("status.pack", "bottom", None),
+            ("buttons.pack", "bottom", None),
+            ("table.pack", None, True),
+        ])
+
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
         help_menu = self.app._help_menu

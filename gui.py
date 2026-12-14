@@ -161,7 +161,6 @@ class WslViewApp(ctk.CTk):
         self._configure_styles(ctk.get_appearance_mode())
 
         table_frame = ctk.CTkFrame(self, fg_color="transparent")
-        table_frame.pack(fill="both", expand=True, padx=SPACING["md"], pady=SPACING["md"])
         self._table = ttk.Treeview(
             table_frame,
             columns=tuple(spec.id for spec in COLUMN_SPECS),
@@ -187,12 +186,12 @@ class WslViewApp(ctk.CTk):
 
         self._configure_table_scale(ctk.ScalingTracker.get_widget_scaling(self))
 
-        self._build_button_bar()
-
         self.status_var = tk.StringVar(value="")
         ctk.CTkLabel(self, textvariable=self.status_var, anchor="w").pack(
-            fill="x", padx=SPACING["md"], pady=(0, SPACING["xs"])
+            side="bottom", fill="x", padx=SPACING["md"], pady=(0, SPACING["xs"])
         )
+        self._build_button_bar()
+        table_frame.pack(fill="both", expand=True, padx=SPACING["md"], pady=SPACING["md"])
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
@@ -228,7 +227,7 @@ class WslViewApp(ctk.CTk):
 
     def _build_button_bar(self) -> None:
         button_frame = ctk.CTkFrame(self, fg_color="transparent")
-        button_frame.pack(fill="x", padx=SPACING["md"], pady=(0, SPACING["md"]))
+        button_frame.pack(side="bottom", fill="x", padx=SPACING["md"], pady=(0, SPACING["md"]))
 
         primary_group = ctk.CTkFrame(button_frame, fg_color="transparent")
         primary_group.pack(side="left")
