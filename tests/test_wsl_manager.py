@@ -1,14 +1,20 @@
-"""Testes da lógica pura de wsl_manager.py (sem subprocess/winreg).
-
-Roda em qualquer SO: só exercita _parse_distro_list e
-_decode_console_table, que não dependem de wsl.exe nem do registro do
-Windows.
-"""
+"""Testes de wsl_manager.py sem wsl.exe ou registro reais."""
 from __future__ import annotations
 
 import unittest
+from subprocess import CompletedProcess, TimeoutExpired
+from unittest.mock import patch
 
-from wsl_manager import Distro, _decode_console_table, _parse_distro_list
+from wsl_manager import (
+    Distro,
+    WslCommandError,
+    WslTimeoutError,
+    _decode_console_table,
+    _parse_distro_list,
+    shutdown_all,
+    start_distro,
+    stop_distro,
+)
 
 
 class ParseDistroListTests(unittest.TestCase):
@@ -66,6 +72,40 @@ class DecodeConsoleTableTests(unittest.TestCase):
         raw = "erro!".encode("utf-8")
         self.assertEqual(len(raw) % 2, 1)
         self.assertEqual(_decode_console_table(raw), "erro!")
+
+
+class WslActionTests(unittest.TestCase):
+    def test_codigo_de_saida_e_timeout_das_acoes(self) -> None:
+        actions = (
+            (start_distro, ("Ubuntu",), ["-d", "Ubuntu", "-e", "true"], "iniciar Ubuntu"),
+            (stop_distro, ("Ubuntu",), ["--terminate", "Ubuntu"], "parar Ubuntu"),
+            (shutdown_all, (), ["--shutdown"], "encerrar todas as distros"),
+        )
+        for action, args, cmd, operation in actions:
+            with self.subTest(operation=operation), patch("wsl_manager.subprocess.run") as run:
+                run.return_value = CompletedProcess(cmd, 0, b"", b"")
+                self.assertIsNone(action(*args))
+                self.assertEqual(run.call_args.args[0], ["wsl.exe", *cmd])
+
+                run.return_value = CompletedProcess(cmd, 1, b"", "Falha!".encode("utf-16-le"))
+                with self.assertRaises(WslCommandError) as raised:
+                    action(*args)
+                self.assertEqual(raised.exception.returncode, 1)
+                self.assertEqual(raised.exception.stderr, "Falha!")
+                self.assertIn(operation, str(raised.exception))
+                self.assertIn("Falha!", str(raised.exception))
+
+                run.side_effect = TimeoutExpired(cmd, 15)
+                with self.assertRaises(WslTimeoutError):
+                    action(*args)
+
+    def test_usa_stdout_quando_stderr_esta_vazio(self) -> None:
+        result = CompletedProcess(["--shutdown"], 3, b"erro", b"")
+        with (
+            patch("wsl_manager.subprocess.run", return_value=result),
+            self.assertRaisesRegex(WslCommandError, "erro"),
+        ):
+            shutdown_all()
 
 
 if __name__ == "__main__":
