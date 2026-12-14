@@ -9,7 +9,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 class FakeRoot:
@@ -310,7 +310,7 @@ class GuiWorkerTests(unittest.TestCase):
         inaccessible_disk.stat.side_effect = PermissionError("acesso negado")
         with (
             patch("wsl_manager.subprocess.run", side_effect=responses) as runner,
-            patch("wsl_manager._find_vhdx_path", side_effect=[disk, inaccessible_disk]) as find_disk,
+            patch.object(self.gui, "get_vhdx_paths", return_value={"Ubuntu": disk, "Debian": inaccessible_disk}) as paths,
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
@@ -321,7 +321,39 @@ class GuiWorkerTests(unittest.TestCase):
         self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
         self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)
-        self.assertEqual(find_disk.call_count, 2)
+        paths.assert_called_once_with({"Ubuntu", "Debian"})
+        disk.stat.assert_called_once()
+        inaccessible_disk.stat.assert_called_once()
+
+    def test_refresh_enumera_registro_uma_vez_e_ignora_disco_wsl1(self):
+        winreg = MagicMock()
+        root = object()
+        entries = {"Alpine": object(), "Ubuntu": object(), "Debian": object()}
+        names = {key: name for name, key in entries.items()}
+        winreg.OpenKey.side_effect = lambda key, name: MagicMock(
+            __enter__=Mock(return_value=root if key is winreg.HKEY_CURRENT_USER else entries[name]),
+        )
+        winreg.EnumKey.side_effect = lambda _, index: tuple(entries)[index]
+        winreg.QueryValueEx.side_effect = lambda key, field: (
+            names[key] if field == "DistributionName" else "discos", 1,
+        )
+        listing = _listing("* Ubuntu Stopped 2", "Debian Stopped 2", "Alpine Stopped 1")
+
+        with (
+            patch.dict(sys.modules, {"winreg": winreg}),
+            patch("wsl_manager.subprocess.run", return_value=listing),
+            patch("wsl_manager.Path.stat", return_value=SimpleNamespace(st_size=2048)) as stat,
+        ):
+            for _ in range(2):
+                self.app.refresh()
+                self.pump_until(lambda: self.app._results is None)
+
+        self.assertEqual(winreg.EnumKey.call_args_list, [call(root, i) for _ in range(2) for i in range(3)])
+        self.assertEqual(sum(c.args[0] is winreg.HKEY_CURRENT_USER for c in winreg.OpenKey.call_args_list), 2)
+        self.assertEqual(stat.call_count, 4)
+        winreg.QueryValueEx.assert_any_call(entries["Alpine"], "DistributionName")
+        self.assertNotIn(call(entries["Alpine"], "BasePath"), winreg.QueryValueEx.call_args_list)
+        self.assertEqual(self.app._table.rows["Alpine"]["vhdx"], "—")
 
     def test_acoes_mostram_falha_e_atualizam_so_no_sucesso(self):
         handlers = (

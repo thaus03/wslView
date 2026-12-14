@@ -21,6 +21,7 @@ from wsl_manager import (
     WslNotFoundError,
     format_size,
     get_os_pretty_name,
+    get_vhdx_paths,
     get_vhdx_size_bytes,
     list_distros,
     shutdown_all,
@@ -307,13 +308,16 @@ class WslViewApp(ctk.CTk):
             return
 
         results.put(distros)
+        if closed.is_set():
+            return
+        paths = get_vhdx_paths({distro.name for distro in distros if distro.version == "2"})
         for distro in distros:
             if closed.is_set():
                 return
-            results.put(WslViewApp._load_details(distro))
+            results.put(WslViewApp._load_details(distro, paths))
 
     @staticmethod
-    def _load_details(distro: Distro) -> DistroDetails:
+    def _load_details(distro: Distro, paths: dict[str, Path]) -> DistroDetails:
         os_name = None
         vhdx_size = None
         if distro.state == "Running":
@@ -323,7 +327,7 @@ class WslViewApp(ctk.CTk):
                 pass
         if distro.version == "2":
             try:
-                vhdx_size = get_vhdx_size_bytes(distro.name)
+                vhdx_size = get_vhdx_size_bytes(distro.name, paths)
             except (WslError, OSError):
                 pass
         return DistroDetails(distro.name, os_name, vhdx_size)

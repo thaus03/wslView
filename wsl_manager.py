@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -163,18 +164,17 @@ def get_os_pretty_name(name: str) -> str | None:
     return None
 
 
-def _find_vhdx_path(name: str) -> Path | None:
-    """Localiza o caminho do disco de uma distro lendo o registro do Windows.
-
-    Combina BasePath com VhdFileName, que por padrão é ext4.vhdx.
-    Retorna None se o registro da distro não puder ser lido.
-    """
+def get_vhdx_paths(names: Set[str]) -> dict[str, Path]:
+    """Indexa os discos WSL2 solicitados em uma única leitura do registro."""
+    paths: dict[str, Path] = {}
+    if not names:
+        return paths
     import winreg  # import local: mantém o módulo importável fora do Windows
 
     try:
         lxss_key_cm = winreg.OpenKey(winreg.HKEY_CURRENT_USER, LXSS_REGISTRY_PATH)
     except OSError:
-        return None
+        return paths
 
     with lxss_key_cm as lxss_key:
         index = 0
@@ -182,12 +182,12 @@ def _find_vhdx_path(name: str) -> Path | None:
             try:
                 subkey_name = winreg.EnumKey(lxss_key, index)
             except OSError:
-                return None  # fim da enumeração sem achar a distro
+                break
             index += 1
             try:
                 with winreg.OpenKey(lxss_key, subkey_name) as subkey:
                     distro_name, _ = winreg.QueryValueEx(subkey, "DistributionName")
-                    if distro_name != name:
+                    if distro_name not in names or distro_name in paths:
                         continue
                     base_path, _ = winreg.QueryValueEx(subkey, "BasePath")
                     try:
@@ -196,17 +196,20 @@ def _find_vhdx_path(name: str) -> Path | None:
                         filename = "ext4.vhdx"
             except OSError:
                 continue
-            return Path(base_path) / filename
+            paths[distro_name] = Path(base_path) / filename
+            if len(paths) == len(names):
+                break
+    return paths
 
 
-def get_vhdx_size_bytes(name: str) -> int | None:
+def get_vhdx_size_bytes(name: str, paths: Mapping[str, Path] | None = None) -> int | None:
     """Tamanho em bytes do arquivo de disco da distro informada.
 
     Só faz sentido para distros WSL2 (Distro.version == "2"); WSL1 usa
     uma árvore de diretórios real, sem VHDX algum — o chamador deve
     checar a versão antes de chamar esta função.
     """
-    vhdx_path = _find_vhdx_path(name)
+    vhdx_path = (get_vhdx_paths({name}) if paths is None else paths).get(name)
     if vhdx_path is None:
         return None
     try:
