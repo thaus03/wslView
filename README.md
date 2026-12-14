@@ -60,3 +60,13 @@ Para compilar localmente, o passo a passo está na
 ## Changelog
 
 Veja as [Releases do GitHub](https://github.com/thaus03/wslView/releases) para o changelog detalhado de cada versão.
+
+## Verificações locais
+
+Com `ruff`, `mypy` e as dependências do projeto instalados:
+
+```bash
+python -m unittest discover -s tests -v
+ruff check .
+mypy --platform win32 main.py gui.py controller.py theme.py wsl_manager.py
+```
