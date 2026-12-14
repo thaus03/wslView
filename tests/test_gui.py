@@ -9,7 +9,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 class FakeRoot:
@@ -19,6 +19,7 @@ class FakeRoot:
         self.geometry = Mock()
         self.minsize = Mock()
         self.iconbitmap = Mock()
+        self.config = Mock()
 
     def after(self, _delay, callback, *args):
         callback_id = object()
@@ -41,10 +42,43 @@ class FakeRoot:
         self.callbacks.clear()
 
 
+class FakeTable:
+    def __init__(self):
+        self.rows = {}
+        self.selected = ()
+        self.focus = Mock()
+        self.see = Mock()
+
+    def get_children(self):
+        return tuple(self.rows)
+
+    def delete(self, *items):
+        for item in items:
+            del self.rows[item]
+        self.selected = tuple(item for item in self.selected if item not in items)
+
+    def exists(self, item):
+        return item in self.rows
+
+    def insert(self, _parent, _index, *, iid, values):
+        self.rows[iid] = dict(zip(("distro", "state", "version", "os", "vhdx"), values, strict=True))
+
+    def set(self, item, column, value):
+        self.rows[item][column] = value
+
+    def selection(self):
+        return self.selected
+
+    def selection_set(self, item):
+        self.selected = (item,)
+
+
 def _load_gui():
     tk = ModuleType("tkinter")
     tk.messagebox = SimpleNamespace(showerror=Mock(), showinfo=Mock(), askyesno=Mock(return_value=True))
+    tk.Menu = Mock(side_effect=lambda *_args, **_kwargs: Mock())
     tk.font = ModuleType("tkinter.font")
+    tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
     ctk.CTk = FakeRoot
     ctk.CTkFrame = lambda *args, **kwargs: Mock()
@@ -58,6 +92,7 @@ def _load_gui():
         spec.name: gui,
         "tkinter": tk,
         "tkinter.font": tk.font,
+        "tkinter.ttk": tk.ttk,
         "customtkinter": ctk,
         "theme": None,
     }):
@@ -77,10 +112,11 @@ class GuiWorkerTests(unittest.TestCase):
         self.main_thread = get_ident()
         def build_widgets(app):
             app.status_var = Mock()
-            app.list_frame = Mock()
+            app._table = FakeTable()
+            app._start_button = Mock()
+            app._stop_button = Mock()
 
         with (
-            patch.object(self.gui.WslViewApp, "_build_menubar"),
             patch.object(self.gui.WslViewApp, "_build_widgets", build_widgets),
         ):
             self.app = self.gui.WslViewApp()
@@ -94,6 +130,42 @@ class GuiWorkerTests(unittest.TestCase):
                 self.fail("A operação gráfica não terminou a tempo")
             sleep(0.005)
 
+    def test_primeira_seta_seleciona_a_primeira_linha_sem_foco_previo(self):
+        self.app._render_distros([self.gui.Distro("Ubuntu", "Stopped", "1", True)])
+        self.app._table.focus.return_value = ""
+
+        self.assertEqual(self.app._select_first_row(None), "break")
+        self.assertEqual(self.app._selected_distro(), "Ubuntu")
+        self.app._table.focus.assert_called_with("Ubuntu")
+
+        self.app._table.focus.return_value = "Ubuntu"
+        self.assertIsNone(self.app._select_first_row(None))
+
+    def test_tipografia_ttk_usa_pixels_escalados_e_altura_da_fonte(self):
+        style = Mock()
+        tkfont = Mock()
+        tkfont.families.return_value = ("Tahoma", "Segoe UI")
+        tkfont.Font.return_value.metrics.return_value = 22
+
+        with patch.object(self.gui.theme, "tkfont", tkfont):
+            self.gui.theme.configure_typography(style, 1.5)
+
+        body = ("Segoe UI", -20)
+        tkfont.Font.assert_called_once_with(root=style.master, family="Segoe UI", size=-20)
+        tkfont.Font.return_value.metrics.assert_called_once_with("linespace")
+        self.assertEqual(style.configure.call_args_list, [
+            call("WslView.Treeview", font=body, rowheight=28),
+            call("WslView.Treeview.Heading", font=("Segoe UI", -20, "bold")),
+            call("WslView.TButton", font=body),
+            call("Primary.WslView.TButton", font=body),
+            call("Danger.WslView.TButton", font=body),
+        ])
+
+    def test_menu_exibe_apenas_submenus_com_acoes(self):
+        menubar = self.app.config.call_args.kwargs["menu"]
+        menubar.add_cascade.assert_called_once_with(label="Distribuição", menu=self.app._distro_menu)
+        self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
+
     def test_exibe_estado_vazio_quando_wsl_confirma_lista_vazia(self):
         responses = [
             CompletedProcess("wsl", 1, "Nenhuma distro".encode("utf-16-le"), b""),
@@ -103,22 +175,21 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertEqual(self.app._row_frames, {})
-        self.app.status_var.set.assert_called_once_with("Nenhuma distro WSL instalada.")
+        self.assertEqual(self.app._table.rows, {})
+        self.app.status_var.set.assert_called_once_with("Nenhuma distribuição WSL instalada.")
 
     def test_falha_de_refresh_mantem_as_linhas_e_a_selecao(self):
         responses = [_listing("* Ubuntu Stopped 1"), TimeoutExpired("wsl", 15)]
         with patch("wsl_manager.subprocess.run", side_effect=responses):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-            self.app._select("Ubuntu")
-            row = self.app._row_frames["Ubuntu"]
+            self.app._table.selection_set("Ubuntu")
+            row = self.app._table.rows["Ubuntu"]
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertIs(self.app._row_frames["Ubuntu"], row)
-        row.destroy.assert_not_called()
-        self.assertEqual(self.app._selected_name, "Ubuntu")
+        self.assertIs(self.app._table.rows["Ubuntu"], row)
+        self.assertEqual(self.app._selected_distro(), "Ubuntu")
         message = self.app.status_var.set.call_args.args[0]
         self.assertIn("Dados desatualizados", message)
         self.assertIn("não respondeu a tempo", message)
@@ -132,18 +203,16 @@ class GuiWorkerTests(unittest.TestCase):
         with patch("wsl_manager.subprocess.run", side_effect=responses):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-            self.app._select("Ubuntu")
+            self.app._table.selection_set("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
-            self.assertEqual(self.app._selected_name, "Ubuntu")
-            self.app._row_frames["Ubuntu"].configure.assert_called_once_with(
-                fg_color=self.gui.COLORS["selected"],
-            )
+            self.assertEqual(self.app._selected_distro(), "Ubuntu")
+            self.app._table.focus.assert_called_once_with("Ubuntu")
             self.app.refresh()
             self.pump_until(lambda: self.app._results is None)
 
-        self.assertIsNone(self.app._selected_name)
-        self.assertNotIn("Ubuntu", self.app._row_frames)
+        self.assertIsNone(self.app._selected_distro())
+        self.assertNotIn("Ubuntu", self.app._table.rows)
 
     def test_async_no_inicio_e_no_refresh_e_lista_antes_dos_detalhes(self):
         listing_started = Event()
@@ -177,16 +246,17 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.after_idle(lambda: ui_thread(get_ident()))
             self.app.pump()
             ui_thread.assert_called_once_with(self.main_thread)
-            self.assertEqual(self.app._row_frames, {})
+            self.assertEqual(self.app._table.rows, {})
 
             release_listing.set()
             self.assertTrue(detail_started.wait(3))
-            self.pump_until(lambda: "Ubuntu" in self.app._row_frames)
-            self.app._detail_labels["Ubuntu"][0].configure.assert_not_called()
+            self.pump_until(lambda: "Ubuntu" in self.app._table.rows)
+            self.assertEqual(self.app._table.rows["Ubuntu"]["os"], "—")
+            self.assertEqual(self.app._table.rows["Ubuntu"]["state"], "Em execução")
             previous_results = self.app._results
             release_detail.set()
             self.pump_until(lambda: self.app._results is None)
-            self.app._detail_labels["Ubuntu"][0].configure.assert_called_once_with(text="Ubuntu LTS")
+            self.assertEqual(self.app._table.rows["Ubuntu"]["os"], "Ubuntu LTS")
             self.assertEqual(self.app.callbacks, {})
             self.assertTrue(all(thread != self.main_thread for thread in threads))
 
@@ -199,7 +269,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.app.after_idle(lambda: ui_thread(get_ident()))
             self.app.pump()
             self.assertEqual(ui_thread.call_count, 2)
-            self.assertNotIn("Antiga", self.app._row_frames)
+            self.assertNotIn("Antiga", self.app._table.rows)
             release_listing.set()
             self.pump_until(lambda: self.app._results is None)
             self.assertEqual(runner.call_count, 4)
@@ -224,7 +294,7 @@ class GuiWorkerTests(unittest.TestCase):
             self.assertEqual(results.get(timeout=3)[0].name, "Ubuntu")
             self.assertIsNone(results.get(timeout=3))
             self.app._poll_results(results)
-            self.assertEqual(self.app._row_frames, {})
+            self.assertEqual(self.app._table.rows, {})
             self.assertEqual(self.app.callbacks, {})
             runner.assert_called_once()
 
@@ -244,29 +314,29 @@ class GuiWorkerTests(unittest.TestCase):
         ):
             self.app.pump()
             self.pump_until(lambda: self.app._results is None)
-        self.assertEqual(list(self.app._row_frames), ["Ubuntu", "Debian", "Alpine"])
-        ubuntu_os, ubuntu_disk = self.app._detail_labels["Ubuntu"]
-        debian_os, debian_disk = self.app._detail_labels["Debian"]
-        ubuntu_os.configure.assert_called_once_with(text="—")
-        ubuntu_disk.configure.assert_called_once_with(text="2.0 KB")
-        debian_os.configure.assert_called_once_with(text="Debian GNU/Linux")
-        debian_disk.configure.assert_called_once_with(text="—")
+        rows = self.app._table.rows
+        self.assertEqual(list(rows), ["Ubuntu", "Debian", "Alpine"])
+        self.assertEqual(rows["Ubuntu"]["os"], "—")
+        self.assertEqual(rows["Ubuntu"]["vhdx"], "2.0 KB")
+        self.assertEqual(rows["Debian"]["os"], "Debian GNU/Linux")
+        self.assertEqual(rows["Debian"]["vhdx"], "—")
         self.assertEqual(runner.call_count, 3)
         self.assertEqual(find_disk.call_count, 2)
 
     def test_acoes_mostram_falha_e_atualizam_so_no_sucesso(self):
-        with patch("wsl_manager.subprocess.run", return_value=_listing("* Ubuntu Stopped 1")):
-            self.app.pump()
-            self.pump_until(lambda: self.app._results is None)
-
         handlers = (
-            (self.app._on_start, "-d"),
-            (self.app._on_stop, "--terminate"),
-            (self.app._on_shutdown_all, "--shutdown"),
+            (self.app._on_start, "-d", "Stopped"),
+            (self.app._on_stop, "--terminate", "Running"),
+            (self.app._on_shutdown_all, "--shutdown", "Stopped"),
         )
-        for handler, command in handlers:
+        for handler, command, state in handlers:
             with self.subTest(command=command):
-                self.app._select("Ubuntu")
+                with patch.object(self.gui, "list_distros", return_value=[
+                    self.gui.Distro("Ubuntu", state, "1", True),
+                ]), patch.object(self.gui, "get_os_pretty_name", return_value=None):
+                    self.app.refresh()
+                    self.pump_until(lambda: self.app._results is None)
+                self.app._table.selection_set("Ubuntu")
                 self.gui.messagebox.showerror.reset_mock()
                 with patch("wsl_manager.subprocess.run", return_value=CompletedProcess(command, 1, b"erro", b"")) as runner:
                     handler()
@@ -297,11 +367,59 @@ class GuiWorkerTests(unittest.TestCase):
                     self.app.pump()
                     ping.assert_called_once()
                     runner.assert_called_once()
+                    self.app._start_button.configure.assert_called_with(state="disabled")
+                    self.app._stop_button.configure.assert_called_with(state="disabled")
                     release.set()
                     self.pump_until(lambda: self.app._results is None)
                     self.assertEqual(runner.call_count, 2)
                 self.gui.messagebox.showerror.assert_not_called()
-                self.assertIn("Debian", self.app._row_frames)
+                self.assertIn("Debian", self.app._table.rows)
+
+    def test_cancelar_confirmacao_de_parar_nao_executa_acao(self):
+        self.app._render_distros([self.gui.Distro("Ubuntu", "Running", "1", True)])
+        self.app._table.selection_set("Ubuntu")
+        self.gui.messagebox.askyesno.return_value = False
+
+        with patch.object(self.gui, "stop_distro") as stop:
+            self.app._on_stop()
+            stop.assert_not_called()
+
+        self.assertIsNone(self.app._results)
+        self.gui.messagebox.askyesno.assert_called_once()
+        message = self.gui.messagebox.askyesno.call_args.args[1]
+        self.assertIn("Parar a distribuição Ubuntu", message)
+        self.assertIn("encerra todos os processos", message)
+
+    def test_menu_e_botoes_respeitam_o_estado_da_distribuicao(self):
+        distros = [
+            self.gui.Distro("Ubuntu", "Stopped", "1", True),
+            self.gui.Distro("Debian", "Running", "1", False),
+            self.gui.Distro("Alpine", "Installing", "2", False),
+        ]
+        self.app._render_distros(distros)
+        menu = self.app._distro_menu
+
+        for name, start, stop in (
+            (None, "disabled", "disabled"),
+            ("Ubuntu", "normal", "disabled"),
+            ("Debian", "disabled", "normal"),
+            ("Alpine", "disabled", "disabled"),
+        ):
+            with self.subTest(name=name):
+                if name is not None:
+                    self.app._table.selection_set(name)
+                self.app._sync_action_controls()
+                self.app._start_button.configure.assert_called_with(state=start)
+                self.app._stop_button.configure.assert_called_with(state=stop)
+                self.assertEqual(menu.entryconfigure.call_args_list[-2:], [
+                    call("Iniciar", state=start),
+                    call("Parar", state=stop),
+                ])
+
+        with patch.object(self.app, "_submit") as submit:
+            self.app._on_start()
+            self.app._on_stop()
+            submit.assert_not_called()
 
 
 if __name__ == "__main__":
