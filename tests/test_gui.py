@@ -20,6 +20,7 @@ class FakeRoot:
         self.minsize = Mock()
         self.iconbitmap = Mock()
         self.config = Mock()
+        self.tk = Mock()
 
     def after(self, _delay, callback, *args):
         callback_id = object()
@@ -98,6 +99,7 @@ def _load_gui():
     tk.font = ModuleType("tkinter.font")
     tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
+    ctk.__version__ = "5.2.2"
     ctk.CTk = FakeRoot
     ctk.CTkFrame = lambda *args, **kwargs: Mock()
     ctk.CTkLabel = lambda *args, **kwargs: Mock()
@@ -189,20 +191,39 @@ class GuiWorkerTests(unittest.TestCase):
             call(label="Ajuda", menu=help_menu),
         ])
         self.assertEqual(self.app._distro_menu.add_command.call_count, 4)
-        self.assertEqual(help_menu.add_command.call_args_list, [
-            call(label="Tamanho do VHDX", command=self.app._show_vhdx_help),
-            call(label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update),
+        self.assertEqual(help_menu.method_calls[:4], [
+            call.add_command(label="Tamanho do VHDX", command=self.app._show_vhdx_help),
+            call.add_command(label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update),
+            call.add_separator(),
+            call.add_command(label="Sobre o wslView", command=self.app._show_about),
         ])
         help_menu.add_command.call_args_list[0].kwargs["command"]()
         message = self.gui.messagebox.showinfo.call_args.args[1]
         self.assertIn("tamanho lógico do arquivo", message)
         self.assertIn("Não mostra o espaço usado dentro do Linux", message)
 
+    def test_menu_sobre_exibe_versoes_e_repositorio(self):
+        self.app.tk.call.return_value = "8.6.12"
+        command = self.app._help_menu.add_command.call_args.kwargs["command"]
+        with patch.object(self.gui, "python_version", return_value="3.11.9"):
+            command()
+
+        self.app.tk.call.assert_called_once_with("set", "tk_patchLevel")
+        self.gui.messagebox.showinfo.assert_called_once_with(
+            "Sobre o wslView",
+            f"wslView — versão {self.gui.__version__}\n"
+            "Gerenciador de distribuições WSL no Windows.\n\n"
+            "Autor: thaus03\n"
+            "Repositório: https://github.com/thaus03/wslView\n\n"
+            "Python 3.11.9\nTk 8.6.12\nCustomTkinter 5.2.2",
+            parent=self.app,
+        )
+
     def test_menu_ajuda_distingue_atualizado_erro_e_cancelamento_sem_instalar(self):
         self.app._help_menu.add_command.assert_any_call(
             label="Verificar atualizações do WSL", command=self.app._on_check_wsl_update,
         )
-        command = self.app._help_menu.add_command.call_args.kwargs["command"]
+        command = self.app._help_menu.add_command.call_args_list[1].kwargs["command"]
         result = self.gui.WslUpdateCheck
         self.gui.messagebox.askyesno.return_value = False
         with (

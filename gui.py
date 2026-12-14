@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from platform import python_version
 from queue import Empty, Queue
 from threading import Event, Thread
 from tkinter import messagebox, ttk
@@ -32,6 +33,7 @@ from wsl_manager import (
     update_wsl,
 )
 
+__version__ = "0.2.0"
 WINDOW_TITLE = "wslView"
 WINDOW_SIZE = "760x360"
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "icon.ico"
@@ -41,6 +43,7 @@ STOP_LABEL = "Parar"
 SHUTDOWN_LABEL = "Encerrar todas..."
 VHDX_HELP_LABEL = "Tamanho do VHDX"
 CHECK_UPDATE_LABEL = "Verificar atualizações do WSL"
+ABOUT_LABEL = "Sobre o wslView"
 WSL_UPDATE_TITLE = "Atualização do WSL"
 DISTRO_STATE_LABELS = {
     "Running": "Em execução",
@@ -139,6 +142,8 @@ class WslViewApp(ctk.CTk):
         help_menu = tk.Menu(menubar, tearoff=False)
         help_menu.add_command(label=VHDX_HELP_LABEL, command=self._show_vhdx_help)
         help_menu.add_command(label=CHECK_UPDATE_LABEL, command=self._on_check_wsl_update)
+        help_menu.add_separator()
+        help_menu.add_command(label=ABOUT_LABEL, command=self._show_about)
         menubar.add_cascade(label="Ajuda", menu=help_menu)
 
         self.config(menu=menubar)
@@ -150,6 +155,18 @@ class WslViewApp(ctk.CTk):
             VHDX_HELP_LABEL,
             "A coluna VHDX no Windows mostra o tamanho lógico do arquivo de disco da distribuição WSL2. "
             "Não mostra o espaço usado dentro do Linux nem o espaço fisicamente ocupado no disco do Windows.",
+            parent=self,
+        )
+
+    def _show_about(self) -> None:
+        tk_version = self.tk.call("set", "tk_patchLevel")
+        messagebox.showinfo(
+            ABOUT_LABEL,
+            f"{WINDOW_TITLE} — versão {__version__}\n"
+            "Gerenciador de distribuições WSL no Windows.\n\n"
+            "Autor: thaus03\n"
+            "Repositório: https://github.com/thaus03/wslView\n\n"
+            f"Python {python_version()}\nTk {tk_version}\nCustomTkinter {ctk.__version__}",
             parent=self,
         )
 
