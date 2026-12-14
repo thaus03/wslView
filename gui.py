@@ -154,8 +154,9 @@ class WslViewApp(ctk.CTk):
 
         for spec in COLUMN_SPECS:
             self._table.heading(spec.id, text=spec.label, anchor="w")
-            self._table.column(spec.id, width=spec.width, minwidth=80 if spec.stretch else spec.width,
-                               stretch=spec.stretch, anchor="w")
+            self._table.column(spec.id, stretch=spec.stretch, anchor="w")
+
+        self._configure_table_scale(ctk.ScalingTracker.get_widget_scaling(self))
 
         self._build_button_bar()
 
@@ -172,6 +173,20 @@ class WslViewApp(ctk.CTk):
     def _configure_styles(self, mode: str) -> None:
         theme.configure_table(self._style, mode)
         theme.configure_buttons(self._style, mode)
+
+    def _set_scaling(self, new_widget_scaling: float, new_window_scaling: float) -> None:
+        super()._set_scaling(new_widget_scaling, new_window_scaling)
+        if hasattr(self, "_table"):
+            self._configure_table_scale(new_widget_scaling)
+
+    def _configure_table_scale(self, widget_scaling: float) -> None:
+        theme.configure_typography(self._style, widget_scaling)
+        for spec in COLUMN_SPECS:
+            self._table.column(
+                spec.id,
+                width=round(spec.width * widget_scaling),
+                minwidth=round((80 if spec.stretch else spec.width) * widget_scaling),
+            )
 
     def _select_first_row(self, _event: tk.Event) -> str | None:
         rows = self._table.get_children()

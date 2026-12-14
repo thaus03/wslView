@@ -6,6 +6,7 @@ seleção de linha, borda/texto usados nos botões "outline" e o divisor de grup
 """
 from __future__ import annotations
 
+from tkinter import font as tkfont
 from tkinter import ttk
 
 SPACING = {
@@ -34,6 +35,24 @@ COLORS = {
     "muted": ("#64696D", "#A6ADB4"),
 }
 
+FONT_SIZE = 13
+FONT_FAMILY_CANDIDATES = ("Segoe UI Variable", "Segoe UI", "Tahoma")
+BUTTON_STYLES = ("WslView.TButton", "Primary.WslView.TButton", "Danger.WslView.TButton")
+
+
+def configure_typography(style: ttk.Style, widget_scaling: float) -> None:
+    available = set(tkfont.families(root=style.master))
+    family = next((name for name in FONT_FAMILY_CANDIDATES if name in available), None)
+    if family is None:
+        family = tkfont.nametofont("TkDefaultFont", root=style.master).actual("family")
+    size = -round(FONT_SIZE * widget_scaling)
+    body = (family, size)
+    linespace = tkfont.Font(root=style.master, family=family, size=size).metrics("linespace")
+    style.configure("WslView.Treeview", font=body, rowheight=linespace + round(4 * widget_scaling))
+    style.configure("WslView.Treeview.Heading", font=(family, size, "bold"))
+    for name in BUTTON_STYLES:
+        style.configure(name, font=body)
+
 
 def configure_table(style: ttk.Style, mode: str) -> None:
     index = 1 if mode == "Dark" else 0
@@ -61,11 +80,11 @@ def configure_buttons(style: ttk.Style, mode: str) -> None:
     border = COLORS["border"][index]
     focus = COLORS["focus"][index]
     palettes = (
-        ("WslView.TButton", COLORS["table"][index], COLORS["on_surface"][index], surface),
-        ("Primary.WslView.TButton", "#1F6AA5", "white", "#144870"),
-        ("Danger.WslView.TButton", COLORS["danger"], "white", COLORS["danger_hover"]),
+        (COLORS["table"][index], COLORS["on_surface"][index], surface),
+        ("#1F6AA5", "white", "#144870"),
+        (COLORS["danger"], "white", COLORS["danger_hover"]),
     )
-    for name, background, foreground, hover in palettes:
+    for name, (background, foreground, hover) in zip(BUTTON_STYLES, palettes, strict=True):
         style.configure(name, background=background, foreground=foreground, padding=(12, 5),
                         bordercolor=border, lightcolor=border, darkcolor=border, focuscolor=focus)
         style.map(name, background=[("disabled", surface), ("active", hover)],

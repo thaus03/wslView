@@ -77,6 +77,7 @@ def _load_gui():
     tk = ModuleType("tkinter")
     tk.messagebox = SimpleNamespace(showerror=Mock(), showinfo=Mock(), askyesno=Mock(return_value=True))
     tk.Menu = Mock(side_effect=lambda *_args, **_kwargs: Mock())
+    tk.font = ModuleType("tkinter.font")
     tk.ttk = ModuleType("tkinter.ttk")
     ctk = ModuleType("customtkinter")
     ctk.CTk = FakeRoot
@@ -90,6 +91,7 @@ def _load_gui():
     with patch.dict(sys.modules, {
         spec.name: gui,
         "tkinter": tk,
+        "tkinter.font": tk.font,
         "tkinter.ttk": tk.ttk,
         "customtkinter": ctk,
         "theme": None,
@@ -138,6 +140,26 @@ class GuiWorkerTests(unittest.TestCase):
 
         self.app._table.focus.return_value = "Ubuntu"
         self.assertIsNone(self.app._select_first_row(None))
+
+    def test_tipografia_ttk_usa_pixels_escalados_e_altura_da_fonte(self):
+        style = Mock()
+        tkfont = Mock()
+        tkfont.families.return_value = ("Tahoma", "Segoe UI")
+        tkfont.Font.return_value.metrics.return_value = 22
+
+        with patch.object(self.gui.theme, "tkfont", tkfont):
+            self.gui.theme.configure_typography(style, 1.5)
+
+        body = ("Segoe UI", -20)
+        tkfont.Font.assert_called_once_with(root=style.master, family="Segoe UI", size=-20)
+        tkfont.Font.return_value.metrics.assert_called_once_with("linespace")
+        self.assertEqual(style.configure.call_args_list, [
+            call("WslView.Treeview", font=body, rowheight=28),
+            call("WslView.Treeview.Heading", font=("Segoe UI", -20, "bold")),
+            call("WslView.TButton", font=body),
+            call("Primary.WslView.TButton", font=body),
+            call("Danger.WslView.TButton", font=body),
+        ])
 
     def test_menu_exibe_apenas_submenus_com_acoes(self):
         menubar = self.app.config.call_args.kwargs["menu"]
