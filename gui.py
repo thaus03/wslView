@@ -19,6 +19,8 @@ from wsl_manager import (
     Distro,
     WslError,
     WslNotFoundError,
+    WslUpdateCheck,
+    check_wsl_update,
     format_size,
     get_os_pretty_name,
     get_vhdx_paths,
@@ -27,6 +29,7 @@ from wsl_manager import (
     shutdown_all,
     start_distro,
     stop_distro,
+    update_wsl,
 )
 
 WINDOW_TITLE = "wslView"
@@ -37,6 +40,8 @@ START_LABEL = "Iniciar"
 STOP_LABEL = "Parar"
 SHUTDOWN_LABEL = "Encerrar todas..."
 VHDX_HELP_LABEL = "Tamanho do VHDX"
+CHECK_UPDATE_LABEL = "Verificar atualizações do WSL"
+WSL_UPDATE_TITLE = "Atualização do WSL"
 DISTRO_STATE_LABELS = {
     "Running": "Em execução",
     "Stopped": "Parada",
@@ -61,7 +66,12 @@ class OperationError:
     show_dialog: bool = False
 
 
-ResultQueue = Queue[list[Distro] | DistroDetails | OperationError | None]
+@dataclass(frozen=True)
+class WslUpdateFinished:
+    reboot_required: bool
+
+
+ResultQueue = Queue[list[Distro] | DistroDetails | OperationError | WslUpdateCheck | WslUpdateFinished | None]
 
 
 @dataclass(frozen=True)
@@ -126,12 +136,17 @@ class WslViewApp(ctk.CTk):
         distro_menu.add_command(label=SHUTDOWN_LABEL, command=self._on_shutdown_all)
         menubar.add_cascade(label="Distribuição", menu=distro_menu)
 
+        wsl_menu = tk.Menu(menubar, tearoff=False)
+        wsl_menu.add_command(label=CHECK_UPDATE_LABEL, command=self._on_check_wsl_update)
+        menubar.add_cascade(label="WSL", menu=wsl_menu)
+
         help_menu = tk.Menu(menubar, tearoff=False)
         help_menu.add_command(label=VHDX_HELP_LABEL, command=self._show_vhdx_help)
         menubar.add_cascade(label="Ajuda", menu=help_menu)
 
         self.config(menu=menubar)
         self._distro_menu = distro_menu
+        self._wsl_menu = wsl_menu
 
     def _show_vhdx_help(self) -> None:
         messagebox.showinfo(
@@ -219,13 +234,14 @@ class WslViewApp(ctk.CTk):
         primary_group = ctk.CTkFrame(button_frame, fg_color="transparent")
         primary_group.pack(side="left")
 
-        ttk.Button(
+        self._refresh_button = ttk.Button(
             primary_group,
             text=REFRESH_LABEL,
             command=self.refresh,
             width=10,
             style="WslView.TButton",
-        ).pack(side="left", padx=(0, SPACING["xs"]))
+        )
+        self._refresh_button.pack(side="left", padx=(0, SPACING["xs"]))
 
         self._start_button = ttk.Button(
             primary_group,
@@ -255,13 +271,14 @@ class WslViewApp(ctk.CTk):
             fg_color=COLORS["border"],
         ).pack(side="left", padx=SPACING["xl"])
 
-        ttk.Button(
+        self._shutdown_button = ttk.Button(
             danger_group,
             text=SHUTDOWN_LABEL,
             command=self._on_shutdown_all,
             width=16,
             style="Danger.WslView.TButton",
-        ).pack(side="left")
+        )
+        self._shutdown_button.pack(side="left")
 
     def refresh(self) -> None:
         if self._initial_refresh_id is not None:
@@ -302,11 +319,56 @@ class WslViewApp(ctk.CTk):
                 self._render_distros(result)
             elif isinstance(result, DistroDetails):
                 self._set_details(result)
+            elif isinstance(result, WslUpdateCheck):
+                if self._report_wsl_update(result):
+                    self._results = None
+                    self._submit(self._install_wsl_update)
+                    return
+            elif isinstance(result, WslUpdateFinished):
+                message = "O comando de atualização do WSL foi concluído."
+                if result.reboot_required:
+                    message += "\nReinicie o Windows para concluir a instalação."
+                messagebox.showinfo(WSL_UPDATE_TITLE, message, parent=self)
             elif result.show_dialog:
                 messagebox.showerror(WINDOW_TITLE, result.message)
             else:
                 prefix = "Dados desatualizados. " if self._has_snapshot else ""
                 self.status_var.set(f"{prefix}{result.message}")
+
+    def _on_check_wsl_update(self) -> None:
+        self._submit(self._check_wsl_update)
+
+    @staticmethod
+    def _check_wsl_update(results: ResultQueue, closed: Event) -> None:
+        if closed.is_set():
+            return
+        try:
+            results.put(check_wsl_update())
+        except WslError as exc:
+            results.put(OperationError(str(exc), show_dialog=True))
+
+    def _report_wsl_update(self, result: WslUpdateCheck) -> bool:
+        versions = f"Versão instalada: {result.installed}\nVersão estável publicada: {result.latest}"
+        if not result.available:
+            messagebox.showinfo(WSL_UPDATE_TITLE, f"O WSL está atualizado.\n\n{versions}", parent=self)
+            return False
+        return messagebox.askyesno(
+            WSL_UPDATE_TITLE,
+            f"Há uma atualização disponível.\n\n{versions}\n\n"
+            "O Windows pode solicitar permissão de administrador. Instalar agora?",
+            default="no",
+            parent=self,
+        )
+
+    def _install_wsl_update(self, results: ResultQueue, closed: Event) -> None:
+        if closed.is_set():
+            return
+        try:
+            results.put(WslUpdateFinished(update_wsl()))
+        except WslError as exc:
+            results.put(OperationError(str(exc), show_dialog=True))
+        self._os_names.clear()
+        self._load_distros(results, closed)
 
     def _load_distros(self, results: ResultQueue, closed: Event) -> None:
         if closed.is_set():
@@ -421,6 +483,11 @@ class WslViewApp(ctk.CTk):
         return None
 
     def _sync_action_controls(self, _event: tk.Event | None = None) -> None:
+        idle_state = "normal" if self._results is None and not self._closed.is_set() else "disabled"
+        for label, button in ((REFRESH_LABEL, self._refresh_button), (SHUTDOWN_LABEL, self._shutdown_button)):
+            button.configure(state=idle_state)
+            self._distro_menu.entryconfigure(label, state=idle_state)
+        self._wsl_menu.entryconfigure(CHECK_UPDATE_LABEL, state=idle_state)
         for label, button, state in (
             (START_LABEL, self._start_button, "Stopped"),
             (STOP_LABEL, self._stop_button, "Running"),
